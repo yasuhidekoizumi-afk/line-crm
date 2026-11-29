@@ -75,8 +75,8 @@ importLineUsers.post('/api/admin/import-line-users', async (c) => {
       // friends を upsert（フォロー状態を follow/unfollow から正しく反映）
       const ef = await db.prepare('SELECT id FROM friends WHERE line_user_id = ?').bind(uid).first<{ id: string }>();
       if (ef) {
-        await db.prepare('UPDATE friends SET is_following = ?, line_account_id = COALESCE(line_account_id, ?), updated_at = ? WHERE line_user_id = ?')
-          .bind(isFollowing, accountId, now, uid).run();
+        await db.prepare('UPDATE friends SET is_following = ?, unfollowed_at = CASE WHEN ? = 0 THEN COALESCE(unfollowed_at, ?) ELSE NULL END, line_account_id = COALESCE(line_account_id, ?), updated_at = ? WHERE line_user_id = ?')
+          .bind(isFollowing, isFollowing, now, accountId, now, uid).run();
         friendsUpdated++;
       } else {
         await db.prepare('INSERT INTO friends (id, line_user_id, is_following, line_account_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
