@@ -136,10 +136,12 @@ export async function updateFriendFollowStatus(
   await db
     .prepare(
       `UPDATE friends
-       SET is_following = ?, updated_at = ?
+       SET is_following = ?,
+           unfollowed_at = CASE WHEN ? = 0 THEN COALESCE(unfollowed_at, ?) ELSE NULL END,
+           updated_at = ?
        WHERE line_user_id = ?`,
     )
-    .bind(isFollowing ? 1 : 0, jstNow(), lineUserId)
+    .bind(isFollowing ? 1 : 0, isFollowing ? 1 : 0, jstNow(), jstNow(), lineUserId)
     .run();
 }
 

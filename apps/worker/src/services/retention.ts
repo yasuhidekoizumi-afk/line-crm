@@ -53,7 +53,7 @@ export async function runFriendRetention(
 
   const eligibleWhere = `
     is_following = 0
-    AND COALESCE(updated_at, created_at) < ?
+    AND COALESCE(unfollowed_at, created_at) < ?
     AND (
       display_name IS NOT NULL OR picture_url IS NOT NULL OR status_message IS NOT NULL
       OR id IN (SELECT friend_id FROM messages_log)
@@ -135,7 +135,7 @@ export async function previewFriendRetention(
   const row = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM friends
      WHERE is_following = 0
-       AND COALESCE(updated_at, created_at) < ?
+       AND COALESCE(unfollowed_at, created_at) < ?
        AND (display_name IS NOT NULL OR picture_url IS NOT NULL OR status_message IS NOT NULL
             OR id IN (SELECT friend_id FROM messages_log))`,
   )
