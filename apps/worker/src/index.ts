@@ -53,6 +53,7 @@ import { shopifyAutoMatch } from './routes/shopify-auto-match.js';
 import { migrationRunner } from './routes/migration-runner.js';
 import { importLineUsers } from './routes/import-line-users.js';
 import { adminBackfillSocialplus } from './routes/admin-backfill-socialplus.js';
+import { adminRetention } from './routes/admin-retention.js';
 import { linkBonusStats } from './routes/link-bonus-stats.js';
 import { customerJourney } from './routes/customer-journey.js';
 import { help } from './routes/help.js';
@@ -157,9 +158,19 @@ export type Env = {
     FERMENT_HMAC_SECRET?: string;
     LINK_SHOPIFY_DISABLED?: string;
     LINK_SHOPIFY_SIGNING_SECRET?: string;
+    // 顧客向けAPIの本人確認モード: 'off' | 'log' | 'enforce'
+    //   off     = 署名を検証しない（旧挙動・非常時のみ）
+    //   log     = 署名を検証し、失敗は監査ログに残すが通過させる（段階導入）
+    //   enforce = 署名必須（本番の目標状態）
+    // 未設定時は従来の REQUIRE_CUSTOMER_SIG から導出する（後方互換）。
+    CUSTOMER_SIG_MODE?: string;
     // '1' で顧客向けAPI(ポイント残高/履歴/利用/特典交換)に署名による本人確認を必須化。
-    // Shopifyテーマ(Liquid)側が sig 付与に対応してからオンにする（段階導入）。
+    // @deprecated CUSTOMER_SIG_MODE='enforce' を使う。
     REQUIRE_CUSTOMER_SIG?: string;
+    // スタッフキーの有効期限（日）。0/未設定なら無期限。
+    STAFF_KEY_MAX_AGE_DAYS?: string;
+    // 友だち解除から何日後にPIIを匿名化するか（既定365）
+    FRIEND_PII_RETENTION_DAYS?: string;
     FERMENT_FROM_EMAIL_JP?: string;
     FERMENT_FROM_EMAIL_US?: string;
     FERMENT_FROM_NAME_JP?: string;
@@ -357,6 +368,7 @@ app.route('/', shopifyAutoMatch);
 app.route('/', migrationRunner);
 app.route('/', importLineUsers);
 app.route('/', adminBackfillSocialplus);
+app.route('/', adminRetention);
 app.route('/', linkBonusStats);
 app.route('/', customerJourney);
 app.route('/', help);
@@ -629,6 +641,18 @@ async function scheduled(_event: ScheduledEvent, env: Env['Bindings'], _ctx: Exe
         .catch((e) => console.error('[line-official-insights] error:', e)),
     );
     jobs.push(recomputeAllCustomerInsights(env).then(() => undefined));
+    // 保持期間バッチ: 解除から365日を超えた友だちのPII（表示名・会話本文・メモ）を消す。
+    // 統計用の id / タグ / ポイント残高は残す。customers は会計帳簿のため対象外。
+    jobs.push(
+      import('./services/retention.js')
+        .then(({ runFriendRetention }) => runFriendRetention(env))
+        .then((r) => {
+          if (r.targetCount > 0) {
+            console.log(`[retention] friend_pii target=${r.targetCount} affected=${r.affected}`);
+          }
+        })
+        .catch((e) => console.error('[retention] friend_pii failed:', e)),
+    );
     jobs.push(checkRakutenLicenseExpiry(env).then(() => undefined).catch(() => undefined));
     jobs.push(
       processBirthdayCoupons(env)
