@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { checkCustomerSig } from '../utils/customer-sig.js';
+import { checkCustomerSig, customerSigMode } from '../utils/customer-sig.js';
 import { guardCustomerEnumeration } from '../utils/loyalty-guard.js';
 import {
   getRewardItems,
@@ -52,15 +52,19 @@ rewards.post('/api/rewards/:id/exchange', async (c) => {
       );
     }
 
-    // 本人確認（REQUIRE_CUSTOMER_SIG=1 のときのみ必須・段階導入）。
-    // フラグON時は friendId 単独指定を拒否し、署名付き shopifyCustomerId を必須にする
-    // （friendId は推測可能性があり、本人確認の代わりにならないため）。
-    if ((c.env as { REQUIRE_CUSTOMER_SIG?: string }).REQUIRE_CUSTOMER_SIG === '1') {
+    // 本人確認: CUSTOMER_SIG_MODE に従う。
+    // enforce では friendId 単独指定を拒否する（friendId は推測可能で本人確認にならない）。
+    // log では従来どおり通しつつ、失敗を監査ログに残す。
+    const sigMode = customerSigMode(c.env as { CUSTOMER_SIG_MODE?: string; REQUIRE_CUSTOMER_SIG?: string });
+    if (sigMode !== 'off') {
       if (!body.shopifyCustomerId) {
-        return c.json({ success: false, error: '本人確認情報がありません。マイページを開き直してください。' }, 401);
+        if (sigMode === 'enforce') {
+          return c.json({ success: false, error: '本人確認情報がありません。マイページを開き直してください。' }, 401);
+        }
+      } else {
+        const sigErr = await checkCustomerSig(c, body.shopifyCustomerId);
+        if (sigErr) return sigErr;
       }
-      const sigErr = await checkCustomerSig(c, body.shopifyCustomerId);
-      if (sigErr) return sigErr;
     }
 
     // friend_id を解決

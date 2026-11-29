@@ -1,6 +1,24 @@
 import type { Context, Next } from 'hono';
-import { getStaffByApiKey } from '@line-crm/db';
+import { authenticateStaffKey, touchStaffKeyUsage } from '@line-crm/db';
+import { recordAuthEvent } from '../services/auth-audit.js';
 import type { Env } from '../index.js';
+
+/**
+ * 定数時間比較。env の運用キー（API_KEY）は不透明な長文字列なので、
+ * 単純な === だと理論上タイミング差が出る。長さの差も漏らさないよう
+ * 最大長で走査する。
+ */
+async function timingSafeEqualString(a: string, b: string): Promise<boolean> {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  const len = Math.max(ab.length, bb.length);
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < len; i++) {
+    diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  }
+  return diff === 0;
+}
 
 export async function authMiddleware(c: Context<Env>, next: Next): Promise<Response | void> {
   const path = new URL(c.req.url).pathname;
@@ -23,12 +41,13 @@ export async function authMiddleware(c: Context<Env>, next: Next): Promise<Respo
     // フォーム定義の「閲覧」は埋め込みフォーム(client/form.ts)が無認証で使うため公開を維持。
     // 作成・更新・削除(PUT/PATCH/DELETE)は管理APIなので Bearer 認証を必須にする。
     method === 'GET' && path.match(/^\/api\/forms\/[^/]+$/) ||
+    // 会員ポイント系。本人確認は各ルートの checkCustomerSig が担う（本番は enforce）。
+    // ここは「認証なしで何が届くか」を明示して管理する場所:
+    //   残高・累計購入額・履歴・ポイント利用(redeem)・コード取消・誕生日書換
+    // 追加するときは checkCustomerSig を必ずルート側に入れること。
     path.match(/^\/api\/loyalty\/shopify\/[^/]+$/) ||
     path.match(/^\/api\/loyalty\/shopify\/[^/]+\/redeem$/) ||
     path.match(/^\/api\/loyalty\/shopify\/[^/]+\/cancel-code$/) ||
-    // カートのポイント利用は、Shopifyテーマから本人確認付きで呼び出す。
-    // 実際の本人確認は各ルートの checkCustomerSig が担うため、ここでは
-    // 管理者用Bearer認証を要求しない。
     path.match(/^\/api\/loyalty\/shopify\/[^/]+\/redemption-reservations$/) ||
     path.match(/^\/api\/loyalty\/shopify\/[^/]+\/redemption-reservations\/reapply$/) ||
     path.match(/^\/api\/loyalty\/shopify\/[^/]+\/redemption-reservations\/cancel$/) ||
@@ -59,12 +78,41 @@ export async function authMiddleware(c: Context<Env>, next: Next): Promise<Respo
   }
 
   const authHeader = c.req.header('Authorization');
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return c.json({ success: false, error: 'Unauthorized' }, 401);
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    await recordAuthEvent(c, 'staff_key', 'deny');
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
+  }
 
   const token = authHeader.slice('Bearer '.length);
-  const staff = await getStaffByApiKey(c.env.DB, token);
-  if (staff) { c.set('staff', { id: staff.id, name: staff.name, role: staff.role }); return next(); }
-  if (token === c.env.API_KEY) { c.set('staff', { id: 'env-owner', name: 'Owner', role: 'owner' }); return next(); }
 
+  // 1) スタッフキー（074 以降はSHA-256ハッシュ照合。平文は保存しない）
+  const result = await authenticateStaffKey(c.env.DB, token);
+  if (result && !result.expired) {
+    c.set('staff', { id: result.staff.id, name: result.staff.name, role: result.staff.role });
+    if (result.legacyUpgraded) {
+      await recordAuthEvent(c, 'staff_key_legacy', 'legacy_upgrade', result.staff.id);
+    }
+    try {
+      c.executionCtx.waitUntil(touchStaffKeyUsage(c.env.DB, result.staff.id));
+    } catch {
+      /* テスト環境など executionCtx が無い場合は無視 */
+    }
+    return next();
+  }
+
+  if (result?.expired) {
+    await recordAuthEvent(c, 'staff_key_expired', 'deny', result.staff.id);
+  }
+
+  // 2) 運用キー（wrangler secret API_KEY）。owner相当。
+  //    MCP/CLI の自動化が使うため残すが、利用は必ず監査ログに残す。
+  const envKey = c.env.API_KEY;
+  if (envKey && (await timingSafeEqualString(token, envKey))) {
+    await recordAuthEvent(c, 'env_key', 'allow_privileged', 'env-owner');
+    c.set('staff', { id: 'env-owner', name: 'Owner', role: 'owner' });
+    return next();
+  }
+
+  await recordAuthEvent(c, 'staff_key', 'deny');
   return c.json({ success: false, error: 'Unauthorized' }, 401);
 }

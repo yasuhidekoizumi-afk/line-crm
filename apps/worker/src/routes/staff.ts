@@ -8,6 +8,7 @@ import {
   regenerateStaffApiKey,
   countActiveStaffByRole,
   getAccessibleLineAccountIds,
+  listStaleStaffKeys,
   setStaffLineAccountPermission,
   removeStaffLineAccountPermission,
 } from '@line-crm/db';
@@ -17,8 +18,17 @@ import type { Env } from '../index.js';
 
 const staff = new Hono<Env>();
 
-function maskApiKey(key: string): string {
-  return `lh_****${key.slice(-4)}`;
+function maskApiKey(row: Pick<StaffMember, 'key_prefix' | 'key_suffix'>): string {
+  // 平文キーは保持していない。表示できるのは発行時の prefix と末尾4桁だけ。
+  const prefix = row.key_prefix ?? 'lh_';
+  const suffix = row.key_suffix ?? '****';
+  return `${prefix}••••••${suffix}`;
+}
+
+/** キーの有効期限（日）。0/未設定なら無期限。 */
+function staffKeyMaxAgeDays(env: { STAFF_KEY_MAX_AGE_DAYS?: string }): number {
+  const raw = Number(env.STAFF_KEY_MAX_AGE_DAYS ?? '0');
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
 }
 
 function serializeStaff(row: StaffMember, masked = true) {
@@ -27,7 +37,10 @@ function serializeStaff(row: StaffMember, masked = true) {
     name: row.name,
     email: row.email,
     role: row.role,
-    apiKey: masked ? maskApiKey(row.api_key) : row.api_key,
+    apiKey: masked ? maskApiKey(row) : undefined,
+    keyPrefix: row.key_prefix ?? null,
+    lastUsedAt: row.last_used_at ?? null,
+    keyExpiresAt: row.key_expires_at ?? null,
     isActive: Boolean(row.is_active),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -150,14 +163,15 @@ staff.post('/api/staff', requireRole('owner', 'admin'), async (c) => {
       return c.json({ success: false, error: '管理者はオーナーを作成できません' }, 403);
     }
 
-    const member = await createStaffMember(c.env.DB, {
+    const { member, apiKey } = await createStaffMember(c.env.DB, {
       name: body.name,
       email: body.email ?? null,
       role: body.role as 'owner' | 'admin' | 'staff',
+      expiresInDays: staffKeyMaxAgeDays(c.env),
     });
 
-    // Return full (unmasked) API key one-time
-    return c.json({ success: true, data: serializeStaff(member, false) }, 201);
+    // 平文キーはこのレスポンスで一度だけ返す（DBには保存しない）
+    return c.json({ success: true, data: { ...serializeStaff(member), apiKey } }, 201);
   } catch (err) {
     console.error('POST /api/staff error:', err);
     return c.json({ success: false, error: 'Internal server error' }, 500);
@@ -272,10 +286,39 @@ staff.post('/api/staff/:id/regenerate-key', requireRole('owner', 'admin'), async
     if (currentStaff.role === 'admin' && exists.role === 'owner') {
       return c.json({ success: false, error: '管理者はオーナーのキーを再生成できません' }, 403);
     }
-    const newKey = await regenerateStaffApiKey(c.env.DB, id);
+    const newKey = await regenerateStaffApiKey(c.env.DB, id, staffKeyMaxAgeDays(c.env));
     return c.json({ success: true, data: { apiKey: newKey } });
   } catch (err) {
     console.error('POST /api/staff/:id/regenerate-key error:', err);
+    return c.json({ success: false, error: 'Internal server error' }, 500);
+  }
+});
+
+// GET /api/staff-keys/hygiene — owner. 使われていないキーの棚卸し。
+// `/api/staff/:id` と衝突しないよう別パスにしている。
+staff.get('/api/staff-keys/hygiene', requireRole('owner'), async (c) => {
+  try {
+    const staleDaysRaw = Number(c.req.query('staleDays') ?? '90');
+    const staleDays = Number.isFinite(staleDaysRaw) && staleDaysRaw > 0 ? Math.floor(staleDaysRaw) : 90;
+    const stale = await listStaleStaffKeys(c.env.DB, staleDays);
+    return c.json({
+      success: true,
+      data: {
+        staleDays,
+        count: stale.length,
+        keys: stale.map((row) => ({
+          id: row.id,
+          name: row.name,
+          role: row.role,
+          keyPrefix: row.key_prefix ?? null,
+          lastUsedAt: row.last_used_at ?? null,
+          keyExpiresAt: row.key_expires_at ?? null,
+          createdAt: row.created_at,
+        })),
+      },
+    });
+  } catch (err) {
+    console.error('GET /api/staff-keys/hygiene error:', err);
     return c.json({ success: false, error: 'Internal server error' }, 500);
   }
 });
