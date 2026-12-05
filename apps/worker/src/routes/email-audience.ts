@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Env } from '../index.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { getEmailAudience, syncEmailContacts } from '../services/email-audience.js';
-import { getCrossChannelAudience, sendCrossChannelEmail } from '../services/cross-channel-email.js';
+import { getCrossChannelAudience, getEmailHoldoutReport, sendCrossChannelEmail } from '../services/cross-channel-email.js';
 
 const emailAudience = new Hono<Env>();
 
@@ -67,8 +67,8 @@ emailAudience.get('/api/email/cross-channel/audience', authMiddleware, async (c)
 // POST /api/email/cross-channel/send — 実送信（dryRun 既定 true）
 emailAudience.post('/api/email/cross-channel/send', authMiddleware, async (c) => {
   const body = await c.req
-    .json<{ subject?: string; html?: string; dryRun?: boolean; limit?: number; dedupeDays?: number }>()
-    .catch(() => ({} as { subject?: string; html?: string; dryRun?: boolean; limit?: number; dedupeDays?: number }));
+    .json<{ subject?: string; html?: string; dryRun?: boolean; limit?: number; dedupeDays?: number; holdoutPct?: number }>()
+    .catch(() => ({} as { subject?: string; html?: string; dryRun?: boolean; limit?: number; dedupeDays?: number; holdoutPct?: number }));
 
   if (!body.subject || !body.html) {
     return c.json({ success: false, error: 'subject と html は必須です' }, 400);
@@ -81,6 +81,7 @@ emailAudience.post('/api/email/cross-channel/send', authMiddleware, async (c) =>
       dryRun: body.dryRun,
       limit: body.limit,
       dedupeDays: body.dedupeDays,
+      holdoutPct: body.holdoutPct,
     });
     return c.json({ success: true, data: result });
   } catch (err) {
@@ -89,6 +90,22 @@ emailAudience.post('/api/email/cross-channel/send', authMiddleware, async (c) =>
       { success: false, error: err instanceof Error ? err.message : 'Internal server error' },
       500,
     );
+  }
+});
+
+// GET /api/email/holdout-report?sendId=...&days=7 — メール送信の増分
+emailAudience.get('/api/email/holdout-report', authMiddleware, async (c) => {
+  const sendId = c.req.query('sendId');
+  if (!sendId) return c.json({ success: false, error: 'sendId は必須です' }, 400);
+  const days = Number(c.req.query('days') ?? '7');
+  try {
+    return c.json({
+      success: true,
+      data: await getEmailHoldoutReport(c.env.DB, sendId, Number.isFinite(days) ? days : 7),
+    });
+  } catch (err) {
+    console.error('GET /api/email/holdout-report error:', err);
+    return c.json({ success: false, error: 'Internal server error' }, 500);
   }
 });
 

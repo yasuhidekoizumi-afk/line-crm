@@ -414,11 +414,33 @@ export const api = {
         suppressionWindowDays: number
       }>>(`/api/email/cross-channel/audience?limit=${limit}`),
     /** 実送信（dryRunが既定）。dryRun:false のときだけ送る */
-    crossChannelSend: (payload: { subject: string; html: string; dryRun: boolean; limit?: number }) =>
-      fetchApi<ApiResponse<{ dryRun: boolean; targeted: number; sent: number; failed: number; errors: string[] }>>(
-        '/api/email/cross-channel/send',
-        { method: 'POST', body: JSON.stringify(payload) },
-      ),
+    crossChannelSend: (payload: { subject: string; html: string; dryRun: boolean; limit?: number; holdoutPct?: number }) =>
+      fetchApi<ApiResponse<{
+        dryRun: boolean
+        sendId: string | null
+        targeted: number
+        holdoutCount: number
+        sent: number
+        failed: number
+        errors: string[]
+      }>>('/api/email/cross-channel/send', { method: 'POST', body: JSON.stringify(payload) }),
+    /** メール送信1回の増分（送った群 vs 対照群） */
+    holdoutReport: (sendId: string, days = 7) =>
+      fetchApi<ApiResponse<{
+        sendId: string
+        windowDays: number
+        sendCount: number
+        holdoutCount: number
+        sendBuyers: number
+        holdoutBuyers: number
+        sendPurchaseRatePct: number | null
+        holdoutPurchaseRatePct: number | null
+        liftPctPoints: number | null
+        incrementalOrders: number | null
+        incrementalRevenue: number | null
+        minDetectableLiftPctPoints: number | null
+        verdict: 'ok' | 'no-uplift' | 'insufficient' | 'no-holdout'
+      }>>(`/api/email/holdout-report?sendId=${encodeURIComponent(sendId)}&days=${days}`),
     /** Shopifyから同意状態を取得（1回で全件は終わらない） */
     syncConsent: (maxPages = 20) =>
       fetchApi<ApiResponse<{ pages: number; fetched: number; upserted: number; completed: boolean; errors: string[] }>>(
