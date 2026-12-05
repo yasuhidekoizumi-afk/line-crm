@@ -13,6 +13,7 @@
  */
 
 import { sendEmail } from '@line-crm/email-sdk';
+import { generateUnsubscribeUrl } from '../ferment/personalize.js';
 
 const DEFAULT_SUPPRESSION_WINDOW_DAYS = 7;
 
@@ -100,6 +101,8 @@ export async function sendCrossChannelEmail(
     RESEND_API_KEY?: string;
     FERMENT_FROM_EMAIL_JP?: string;
     FERMENT_FROM_NAME_JP?: string;
+    FERMENT_UNSUBSCRIBE_BASE_URL?: string;
+    FERMENT_HMAC_SECRET?: string;
   },
   options: { subject: string; html: string; dryRun?: boolean; limit?: number; dedupeDays?: number },
 ): Promise<CrossChannelSendResult> {
@@ -123,8 +126,11 @@ export async function sendCrossChannelEmail(
     // 未設定を「送信スキップ（成功）」にしない。
     throw new Error('RESEND_API_KEY が未設定です');
   }
-  if (!/unsubscribe/i.test(options.html)) {
-    throw new Error('本文に配信停止リンク（unsubscribe）が含まれていません');
+  // 配信停止は宛先ごとに署名付きURLが要る。プレースホルダーを必須にし、
+  // 無い本文は送らない（解除できない配信を作らない）。
+  const hasPlaceholder = options.html.includes('{{unsubscribe_url}}');
+  if (!hasPlaceholder && !/unsubscribe/i.test(options.html)) {
+    throw new Error('本文に {{unsubscribe_url}} を含めてください（宛先ごとの配信停止リンク）');
   }
 
   const fromEmail = env.FERMENT_FROM_EMAIL_JP ?? 'hello@mail.oryzae.site';
@@ -133,11 +139,22 @@ export async function sendCrossChannelEmail(
 
   for (const recipient of audience.recipients) {
     try {
+      const html = hasPlaceholder
+        ? options.html.replaceAll(
+            '{{unsubscribe_url}}',
+            await generateUnsubscribeUrl(
+              env.FERMENT_UNSUBSCRIBE_BASE_URL ?? 'https://oryzae-line-crm.oryzae.workers.dev/email/unsubscribe',
+              recipient.email,
+              env.FERMENT_HMAC_SECRET ?? 'dev-secret',
+            ),
+          )
+        : options.html;
+
       const res = await sendEmail(env.RESEND_API_KEY, {
         from,
         to: recipient.email,
         subject: options.subject,
-        html: options.html,
+        html,
       });
       const resendId = (res as { id?: string }).id ?? null;
       await db
@@ -150,7 +167,7 @@ export async function sendCrossChannelEmail(
           recipient.customerId,
           recipient.email,
           options.subject,
-          options.html,
+          html,
           resendId,
         )
         .run();

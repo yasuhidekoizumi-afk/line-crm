@@ -11,12 +11,24 @@ import Header from '@/components/layout/header'
  * 送信可否は Shopify の emailMarketingConsent（同意済み）を正とし、
  * D1 の customers.subscribed_email は使わない（LINE側のフラグが混ざるため）。
  */
+const DEFAULT_HTML = `<p>（本文をここに書きます）</p>
+<p style="font-size:12px;color:#888;margin-top:24px">
+  配信停止は<a href="{{unsubscribe_url}}">こちら</a>
+</p>`
+
 export default function EmailAudiencePage() {
   const [data, setData] = useState<ApiEmailAudience | null>(null)
   const [loading, setLoading] = useState(true)
   const [syncing, setSyncing] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // クロスチャネル（LINE未到達者へのメール）
+  const [subject, setSubject] = useState('')
+  const [html, setHtml] = useState(DEFAULT_HTML)
+  const [sending, setSending] = useState(false)
+  const [sendResult, setSendResult] = useState<
+    { dryRun: boolean; targeted: number; sent: number; failed: number; errors: string[] } | null
+  >(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -56,6 +68,37 @@ export default function EmailAudiencePage() {
       setError('同期に失敗しました。')
     } finally {
       setSyncing(false)
+    }
+  }
+
+  const handleCrossChannel = async (dryRun: boolean) => {
+    if (!subject.trim()) {
+      setError('件名を入力してください')
+      return
+    }
+    if (dryRun === false && !window.confirm('実際にメールを送信します。よろしいですか？（取り消せません）')) {
+      return
+    }
+    setSending(true)
+    setError(null)
+    setMessage(null)
+    setSendResult(null)
+    try {
+      const res = await api.email.crossChannelSend({ subject, html, dryRun, limit: 50 })
+      if (res.success) {
+        setSendResult(res.data)
+        setMessage(
+          dryRun
+            ? `送信対象 ${res.data.targeted}人（まだ送っていません）`
+            : `送信 ${res.data.sent}人 / 失敗 ${res.data.failed}人`,
+        )
+      } else {
+        setError(res.error)
+      }
+    } catch {
+      setError(dryRun ? '対象の取得に失敗しました' : '送信に失敗しました')
+    } finally {
+      setSending(false)
     }
   }
 
@@ -127,6 +170,59 @@ export default function EmailAudiencePage() {
                 送信可否は Shopify の emailMarketingConsent が SUBSCRIBED のものだけです。D1 の subscribed_email は
                 LINE 側のフラグが混ざるため判定に使いません。
               </p>
+            </div>
+
+            <div className="rounded-lg border border-gray-200 bg-white p-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="text-sm font-semibold text-gray-900">LINE未到達者にメールで送る</h2>
+                <span className="text-[11px] text-gray-500">
+                  ブロック層のうち同意済みのみ・配信停止済みは除外・直近7日の連投も除外
+                </span>
+              </div>
+
+              <div className="mt-3 space-y-2">
+                <input
+                  className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
+                  placeholder="件名"
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                />
+                <textarea
+                  className="h-40 w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-xs"
+                  value={html}
+                  onChange={(e) => setHtml(e.target.value)}
+                />
+                <p className="text-[11px] text-gray-500">
+                  本文には <code className="rounded bg-gray-100 px-1">{'{{unsubscribe_url}}'}</code> が必要です（宛先ごとに署名付きの配信停止リンクへ置換されます）。
+                  無い場合は送信しません。
+                </p>
+              </div>
+
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  onClick={() => handleCrossChannel(true)}
+                  disabled={sending}
+                  className="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                >
+                  対象を確認（送らない）
+                </button>
+                <button
+                  onClick={() => handleCrossChannel(false)}
+                  disabled={sending || !sendResult || sendResult.dryRun === false}
+                  className="rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-40"
+                  title={!sendResult ? '先に対象を確認してください' : undefined}
+                >
+                  実送信（最大50通）
+                </button>
+              </div>
+
+              {sendResult && (
+                <p className="mt-2 text-xs text-gray-600">
+                  対象 {sendResult.targeted}人
+                  {sendResult.dryRun ? '（dryRunのため未送信）' : ` / 送信 ${sendResult.sent}人 / 失敗 ${sendResult.failed}人`}
+                  {sendResult.errors.length > 0 && ` / 例: ${sendResult.errors[0]}`}
+                </p>
+              )}
             </div>
           </>
         )}
