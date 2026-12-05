@@ -865,6 +865,92 @@ broadcasts.get('/api/broadcasts/:id/holdout-report', async (c) => {
   }
 });
 
+
+// POST /api/broadcasts/ai-copy — 配信文の下書き生成（Gemini）
+// 生成した文は送らない。景表法・薬機法の表現チェックに通して warnings を返す。
+broadcasts.post('/api/broadcasts/ai-copy', async (c) => {
+  const apiKey = c.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return c.json({ success: false, error: 'GEMINI_API_KEY が未設定です' }, 500);
+  }
+
+  const body = await c.req
+    .json<{ purpose?: string; audience?: string; product?: string; tone?: string }>()
+    .catch(() => ({} as { purpose?: string; audience?: string; product?: string; tone?: string }));
+
+  if (!body.purpose || !body.purpose.trim()) {
+    return c.json({ success: false, error: 'purpose（何を伝えたいか）は必須です' }, 400);
+  }
+
+  const prompt = `あなたはORYZAE（オリゼ）のCRM担当です。LINE公式アカウントの一斉配信の下書きを書きます。
+
+# ブランド
+米麹の発酵食品（KOJIPOP、甘酒、発酵グラノーラなど）。理念は「地球を発酵させる」「Kojiをグローバルスタンダードに」。
+砂糖を否定しない。「砂糖が築いた文化の隣に、選べる甘さをひとつ増やす」という立場。
+
+# 守るルール
+- 本文は180〜260文字。改行は2〜3か所。LINEの1メッセージとして読める長さ。
+- 誇大表現・No.1・日本一・最安・必ず・絶対は使わない。
+- 治療・予防・痩せる・免疫力アップ・デトックス・アンチエイジング等の効能表現は使わない。
+- 煽らない。「今すぐ」「急いで」「限定◯名」で急かさない。
+- 主語は読み手。オリゼの商品名は正しく書く。
+- 最後に行動を1つだけ促す（例: 詳細を見る、次回の便に追加する）。
+
+# 出力形式（JSONのみ・前後に文章を書かない）
+{"title": "管理用の配信タイトル（20文字以内）", "body": "本文"}
+
+# 条件
+伝えたいこと: ${body.purpose}
+対象: ${body.audience ?? '既存のお客様'}
+商品: ${body.product ?? '指定なし'}
+トーン: ${body.tone ?? '丁寧で親しみやすい'}`;
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.8, maxOutputTokens: 800 },
+        }),
+      },
+    );
+
+    if (!res.ok) {
+      const errText = await res.text();
+      return c.json({ success: false, error: `Gemini API error (${res.status}): ${errText.slice(0, 200)}` }, 500);
+    }
+
+    const json = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const raw = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+    const match = raw.match(/\{[\s\S]*\}/);
+    if (!match) {
+      return c.json({ success: false, error: '生成結果をJSONとして読めませんでした' }, 502);
+    }
+
+    const parsed = JSON.parse(match[0]) as { title?: string; body?: string };
+    const text = `${parsed.title ?? ''}\n${parsed.body ?? ''}`;
+
+    return c.json({
+      success: true,
+      data: {
+        title: parsed.title ?? '',
+        body: parsed.body ?? '',
+        // 生成物も送信前チェックに通す（人の確認を前提に、危険な表現だけ先に出す）
+        warnings: detectClaimWarnings(text),
+        length: (parsed.body ?? '').length,
+      },
+    });
+  } catch (err) {
+    console.error('POST /api/broadcasts/ai-copy error:', err);
+    return c.json({ success: false, error: 'Internal server error' }, 500);
+  }
+});
+
 // GET /api/broadcasts/:id/detail - content + delivery/click metrics
 broadcasts.get('/api/broadcasts/:id/detail', async (c) => {
   try {
