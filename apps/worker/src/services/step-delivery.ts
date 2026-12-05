@@ -11,6 +11,7 @@ import {
 import type { LineClient } from '@line-crm/line-sdk';
 import type { Message } from '@line-crm/line-sdk';
 import { jitterDeliveryTime, addJitter, sleep } from './stealth.js';
+import { pickGachaPrize } from '../utils/gacha.js';
 
 /**
  * Replace template variables in message content.
@@ -167,6 +168,79 @@ async function processSingleDelivery(
     }
   }
 
+  // ── ガチャ・抽選ノード ──────────────────────────────────────────
+  // step_kind='gacha' のステップは、自分のメッセージではなく賞のメッセージを送る。
+  // 当選結果は scenario_gacha_draws に残す（当選内訳と確率の実測に使う）。
+  if ((currentStep as unknown as { step_kind?: string }).step_kind === 'gacha') {
+    const prizeRows = await db
+      .prepare(
+        `SELECT id, name, weight, tag_id, message_type, message_content, next_step_order
+         FROM scenario_gacha_prizes WHERE step_id = ? ORDER BY name`,
+      )
+      .bind(currentStep.id)
+      .all<{
+        id: string;
+        name: string;
+        weight: number;
+        tag_id: string | null;
+        message_type: string;
+        message_content: string;
+        next_step_order: number | null;
+      }>();
+
+    const prize = pickGachaPrize(prizeRows.results ?? []);
+    if (!prize) {
+      // 賞が未設定のガチャで止まらない。次のステップへ進める。
+      await scheduleNextStep(db, fs, steps, currentStep.step_order, preferredHour, null);
+      return;
+    }
+
+    const prizeContent = expandVariables(prize.message_content, friend, workerUrl);
+    let prizeType = prize.message_type;
+    let prizeTracked = prizeContent;
+    if (workerUrl) {
+      const { autoTrackContent } = await import('./auto-track.js');
+      const tracked = await autoTrackContent(db, prize.message_type, prizeContent, workerUrl);
+      prizeType = tracked.messageType;
+      prizeTracked = tracked.content;
+    }
+
+    await lineClient.pushMessage(friend.line_user_id, [buildMessage(prizeType, prizeTracked)]);
+
+    await db
+      .prepare(
+        `INSERT INTO messages_log (id, friend_id, direction, message_type, content, broadcast_id, scenario_step_id, created_at)
+         VALUES (?, ?, 'outgoing', ?, ?, NULL, ?, ?)`,
+      )
+      .bind(
+        crypto.randomUUID(),
+        friend.id,
+        prize.message_type,
+        prize.message_content,
+        currentStep.id,
+        jstNow(),
+      )
+      .run();
+
+    await db
+      .prepare(
+        `INSERT INTO scenario_gacha_draws (id, step_id, prize_id, prize_name, friend_id, scenario_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(crypto.randomUUID(), currentStep.id, prize.id, prize.name, friend.id, fs.scenario_id, jstNow())
+      .run();
+
+    if (prize.tag_id) {
+      await db
+        .prepare('INSERT OR IGNORE INTO friend_tags (friend_id, tag_id) VALUES (?, ?)')
+        .bind(friend.id, prize.tag_id)
+        .run();
+    }
+
+    await scheduleNextStep(db, fs, steps, currentStep.step_order, preferredHour, prize.next_step_order);
+    return;
+  }
+
   // Expand template variables ({{name}}, {{uid}}, {{auth_url:CHANNEL_ID}}, etc.)
   const expandedContent = expandVariables(currentStep.message_content, friend, workerUrl);
   // Auto-wrap URLs with tracking links (text with URLs → Flex with button)
@@ -206,6 +280,48 @@ async function processSingleDelivery(
     // This was the last step
     await completeFriendScenario(db, fs.id);
   }
+}
+
+/**
+ * 次のステップを予約する。
+ * targetOrder を渡すと「そのステップから再開」する（ガチャの分岐）。
+ * 内部では current_step_order を「target の1つ前」に置くことで、
+ * 次回の配信でそのステップが選ばれるようにしている（既存の ">" 判定に合わせる）。
+ */
+async function scheduleNextStep(
+  db: D1Database,
+  fs: { id: string },
+  steps: Array<{ step_order: number; delay_minutes: number }>,
+  currentOrder: number,
+  preferredHour: number | undefined,
+  targetOrder: number | null,
+): Promise<void> {
+  const nextStep =
+    targetOrder !== null && targetOrder !== undefined
+      ? steps.find((s) => s.step_order === targetOrder) ?? null
+      : steps.find((s) => s.step_order > currentOrder) ?? null;
+
+  if (!nextStep) {
+    await completeFriendScenario(db, fs.id);
+    return;
+  }
+
+  const nextDeliveryDate = new Date(Date.now() + 9 * 60 * 60_000);
+  nextDeliveryDate.setMinutes(nextDeliveryDate.getMinutes() + nextStep.delay_minutes);
+  const windowedDate = enforceDeliveryWindow(nextDeliveryDate, preferredHour);
+  const jitteredDate = jitterDeliveryTime(windowedDate);
+
+  const resumeFrom =
+    targetOrder !== null && targetOrder !== undefined
+      ? steps.filter((s) => s.step_order < nextStep.step_order).at(-1)?.step_order ?? 0
+      : currentOrder;
+
+  await advanceFriendScenario(
+    db,
+    fs.id,
+    resumeFrom,
+    jitteredDate.toISOString().slice(0, -1) + '+09:00',
+  );
 }
 
 async function evaluateCondition(
