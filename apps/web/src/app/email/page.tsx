@@ -27,8 +27,17 @@ export default function EmailAudiencePage() {
   const [html, setHtml] = useState(DEFAULT_HTML)
   const [sending, setSending] = useState(false)
   const [sendResult, setSendResult] = useState<
-    { dryRun: boolean; targeted: number; sent: number; failed: number; errors: string[] } | null
+    { dryRun: boolean; sendId: string | null; targeted: number; holdoutCount: number; sent: number; failed: number; errors: string[] } | null
   >(null)
+  const [holdoutReport, setHoldoutReport] = useState<{
+    sendCount: number
+    holdoutCount: number
+    sendPurchaseRatePct: number | null
+    holdoutPurchaseRatePct: number | null
+    liftPctPoints: number | null
+    incrementalRevenue: number | null
+    minDetectableLiftPctPoints: number | null
+  } | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -84,7 +93,7 @@ export default function EmailAudiencePage() {
     setMessage(null)
     setSendResult(null)
     try {
-      const res = await api.email.crossChannelSend({ subject, html, dryRun, limit: 50 })
+      const res = await api.email.crossChannelSend({ subject, html, dryRun, limit: 50, holdoutPct: 10 })
       if (res.success) {
         setSendResult(res.data)
         setMessage(
@@ -217,11 +226,40 @@ export default function EmailAudiencePage() {
               </div>
 
               {sendResult && (
-                <p className="mt-2 text-xs text-gray-600">
-                  対象 {sendResult.targeted}人
-                  {sendResult.dryRun ? '（dryRunのため未送信）' : ` / 送信 ${sendResult.sent}人 / 失敗 ${sendResult.failed}人`}
-                  {sendResult.errors.length > 0 && ` / 例: ${sendResult.errors[0]}`}
-                </p>
+                <div className="mt-2 space-y-2">
+                  <p className="text-xs text-gray-600">
+                    対象 {sendResult.targeted}人
+                    {sendResult.dryRun
+                      ? '（dryRunのため未送信）'
+                      : ` / 送信 ${sendResult.sent}人 / 対照群 ${sendResult.holdoutCount}人 / 失敗 ${sendResult.failed}人`}
+                    {sendResult.errors.length > 0 && ` / 例: ${sendResult.errors[0]}`}
+                  </p>
+                  {!sendResult.dryRun && sendResult.sendId && (
+                    <button
+                      onClick={async () => {
+                        try {
+                          const r = await api.email.holdoutReport(sendResult.sendId as string, 7)
+                          if (r.success) setHoldoutReport(r.data)
+                        } catch {
+                          setError('増分の取得に失敗しました')
+                        }
+                      }}
+                      className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                    >
+                      増分を見る（7日）
+                    </button>
+                  )}
+                  {holdoutReport && (
+                    <p className="text-xs text-gray-600">
+                      配信 {holdoutReport.sendCount}人 購入率 {holdoutReport.sendPurchaseRatePct ?? '—'}% /
+                      対照群 {holdoutReport.holdoutCount}人 {holdoutReport.holdoutPurchaseRatePct ?? '—'}% /
+                      差 {holdoutReport.liftPctPoints ?? '—'}pt・増分売上 ¥
+                      {(holdoutReport.incrementalRevenue ?? 0).toLocaleString('ja-JP')}
+                      {holdoutReport.minDetectableLiftPctPoints != null
+                        && `（この母数で判定できるのは${holdoutReport.minDetectableLiftPctPoints}pt以上）`}
+                    </p>
+                  )}
+                </div>
               )}
             </div>
           </>
