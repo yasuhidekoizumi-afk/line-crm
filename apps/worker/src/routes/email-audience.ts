@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { Env } from '../index.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { getEmailAudience, syncEmailContacts } from '../services/email-audience.js';
+import { getCrossChannelAudience, sendCrossChannelEmail } from '../services/cross-channel-email.js';
 
 const emailAudience = new Hono<Env>();
 
@@ -46,6 +47,48 @@ emailAudience.post('/api/email/sync-consent', authMiddleware, async (c) => {
   } catch (err) {
     console.error('POST /api/email/sync-consent error:', err);
     return c.json({ success: false, error: 'Internal server error' }, 500);
+  }
+});
+
+// GET /api/email/cross-channel/audience — LINE未到達 × メール同意の対象者
+emailAudience.get('/api/email/cross-channel/audience', authMiddleware, async (c) => {
+  try {
+    const limit = Number(c.req.query('limit') ?? '50');
+    return c.json({
+      success: true,
+      data: await getCrossChannelAudience(c.env.DB, { limit: Number.isFinite(limit) ? limit : 50 }),
+    });
+  } catch (err) {
+    console.error('GET /api/email/cross-channel/audience error:', err);
+    return c.json({ success: false, error: 'Internal server error' }, 500);
+  }
+});
+
+// POST /api/email/cross-channel/send — 実送信（dryRun 既定 true）
+emailAudience.post('/api/email/cross-channel/send', authMiddleware, async (c) => {
+  const body = await c.req
+    .json<{ subject?: string; html?: string; dryRun?: boolean; limit?: number; dedupeDays?: number }>()
+    .catch(() => ({} as { subject?: string; html?: string; dryRun?: boolean; limit?: number; dedupeDays?: number }));
+
+  if (!body.subject || !body.html) {
+    return c.json({ success: false, error: 'subject と html は必須です' }, 400);
+  }
+
+  try {
+    const result = await sendCrossChannelEmail(c.env.DB, c.env, {
+      subject: body.subject,
+      html: body.html,
+      dryRun: body.dryRun,
+      limit: body.limit,
+      dedupeDays: body.dedupeDays,
+    });
+    return c.json({ success: true, data: result });
+  } catch (err) {
+    console.error('POST /api/email/cross-channel/send error:', err);
+    return c.json(
+      { success: false, error: err instanceof Error ? err.message : 'Internal server error' },
+      500,
+    );
   }
 });
 
