@@ -69,6 +69,10 @@ export default function BroadcastForm({ tags, onSuccess, onCancel, initialDraft,
     holdoutPct: initialDraft?.holdoutPct ?? 0,
   })
   const [saving, setSaving] = useState(false)
+  // AIで下書き（伝えたいこと → 件名と本文）
+  const [aiPurpose, setAiPurpose] = useState('')
+  const [aiDrafting, setAiDrafting] = useState(false)
+  const [aiWarnings, setAiWarnings] = useState<string[]>([])
   const [error, setError] = useState('')
   const [targetCount, setTargetCount] = useState<number | null>(null)
   const [targetCountLoading, setTargetCountLoading] = useState(false)
@@ -365,6 +369,61 @@ export default function BroadcastForm({ tags, onSuccess, onCancel, initialDraft,
             value={form.title}
             onChange={(e) => setForm({ ...form, title: e.target.value })}
           />
+          <div className="mt-2 rounded-lg border border-gray-200 bg-gray-50 p-2">
+            <div className="flex gap-2">
+              <input
+                type="text"
+                className="w-full rounded-md border border-gray-300 px-2 py-1.5 text-xs"
+                placeholder="伝えたいこと（例: 新商品の甘酒を案内したい）"
+                value={aiPurpose}
+                onChange={(e) => setAiPurpose(e.target.value)}
+              />
+              <button
+                type="button"
+                disabled={aiDrafting || !aiPurpose.trim()}
+                onClick={async () => {
+                  setAiDrafting(true)
+                  setAiWarnings([])
+                  try {
+                    const res = await api.broadcasts.aiCopy({ purpose: aiPurpose })
+                    if (res.success) {
+                      const draft = res.data
+                      const firstTextIndex = form.blocks.findIndex((b) => b.type === 'text')
+                      const blocks = [...form.blocks]
+                      if (firstTextIndex >= 0) {
+                        blocks[firstTextIndex] = { ...(blocks[firstTextIndex] as { id: string; type: 'text'; text: string }), text: draft.body }
+                      } else {
+                        blocks.push({ id: `b_ai_${Date.now()}`, type: 'text', text: draft.body })
+                      }
+                      setForm({
+                        ...form,
+                        title: form.title || draft.title,
+                        blocks,
+                      })
+                      setAiWarnings(draft.warnings)
+                    } else {
+                      setError(res.error)
+                    }
+                  } catch {
+                    setError('AI下書きの生成に失敗しました')
+                  } finally {
+                    setAiDrafting(false)
+                  }
+                }}
+                className="shrink-0 rounded-md bg-gray-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
+              >
+                {aiDrafting ? '生成中…' : 'AIで下書き'}
+              </button>
+            </div>
+            {aiWarnings.length > 0 && (
+              <p className="mt-1 text-[11px] text-amber-700">
+                表現の確認: {aiWarnings.join(' / ')}（送信前に直してください）
+              </p>
+            )}
+            <p className="mt-1 text-[11px] text-gray-500">
+              下書きは本文欄に入ります。そのまま送信せず、事実と数字を確認してください。
+            </p>
+          </div>
           <label className="mt-2 flex items-center gap-2 text-sm text-gray-700">
             <input
               type="checkbox"

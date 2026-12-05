@@ -548,6 +548,12 @@ export const api = {
       fetchApi<ApiResponse<null>>(`/api/broadcasts/${id}`, { method: 'DELETE' }),
     send: (id: string) =>
       fetchApi<ApiResponse<ApiBroadcast>>(`/api/broadcasts/${id}/send`, { method: 'POST' }),
+    /** 配信文の下書き生成（Gemini）。生成物は送らず、そのまま編集する */
+    aiCopy: (payload: { purpose: string; audience?: string; product?: string; tone?: string }) =>
+      fetchApi<ApiResponse<{ title: string; body: string; warnings: string[]; length: number }>>(
+        '/api/broadcasts/ai-copy',
+        { method: 'POST', body: JSON.stringify(payload) },
+      ),
     /** 対照群との比較（増分）。days は配信日からの計測日数 */
     holdoutReport: (id: string, days = 7) =>
       fetchApi<ApiResponse<ApiBroadcastHoldoutReport>>(`/api/broadcasts/${id}/holdout-report?days=${days}`),
