@@ -383,14 +383,31 @@ export default function BroadcastForm({ tags, onSuccess, onCancel, initialDraft,
               className="h-4 w-4 rounded border-gray-300 text-green-600 focus:ring-green-500"
               checked={form.holdoutPct > 0}
               disabled={form.targetType === 'all'}
-              onChange={(e) => setForm({ ...form, holdoutPct: e.target.checked ? 5 : 0 })}
+              onChange={(e) => setForm({ ...form, holdoutPct: e.target.checked ? 10 : 0 })}
             />
-            計測用の対照群を5%残す
+            計測用の対照群を残す
           </label>
+          {form.holdoutPct > 0 && form.targetType !== 'all' && (
+            <div className="mt-2 flex items-center gap-2 text-xs text-gray-600">
+              <label htmlFor="holdout-pct">外し率</label>
+              <select
+                id="holdout-pct"
+                className="rounded-md border border-gray-300 px-2 py-1 text-xs"
+                value={form.holdoutPct}
+                onChange={(e) => setForm({ ...form, holdoutPct: Number(e.target.value) })}
+              >
+                <option value={5}>5%（よほどの大差しか見えない）</option>
+                <option value={10}>10%（推奨）</option>
+                <option value={20}>20%（小さな差も見たい）</option>
+              </select>
+            </div>
+          )}
           <p className="mt-1 text-[11px] leading-5 text-gray-500">
             {form.targetType === 'all'
               ? '全員配信では対照群を作れません（LINEの一括配信は宛先を選べません）。セグメント配信かタグ配信を選んでください。'
-              : '対象の5%には送らずに、配信した群との購入率の差で増分を測ります。ポイント失効案内・注文/配送など、届かないと困る通知では外さないでください。'}
+              : form.holdoutPct > 0
+                ? `対象の${form.holdoutPct}%には送らず、配信した群との購入率の差で増分を測ります。失うのは増分の${form.holdoutPct}%分だけですが、1本では小さな差は判定できません（同じ型の配信を4〜8本ためて合算する前提で使ってください）。`
+                : '送らずに残す人はいません（全員に配信）。ポイント失効案内・注文/配送など、届かないと困る通知はこのままで構いません。'}
           </p>
         </div>
 
