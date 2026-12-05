@@ -12,6 +12,8 @@ import type { Broadcast as DbBroadcast, BroadcastMessageType, BroadcastTargetTyp
 import { processBroadcastSend, resolveBroadcastLineClient, buildMessages, isSendableLineUserId } from '../services/broadcast.js';
 import { getBroadcastBlockStats } from '../services/broadcast-block-metrics.js';
 import { getBroadcastAttribution } from '../services/broadcast-attribution.js';
+import { getBroadcastHoldoutReport } from '../services/broadcast-holdout.js';
+import { normalizeHoldoutPct } from '../utils/broadcast-holdout.js';
 import { detectClaimWarnings, extractTextForValidation, extractUrls, findTooLongText } from '../utils/broadcast-preflight.js';
 import { getSegmentLineUserIds, getSegmentAudienceBreakdown } from '@line-crm/db';
 import type { Env } from '../index.js';
@@ -824,6 +826,45 @@ broadcasts.get('/api/broadcasts/:id', async (c) => {
   }
 });
 
+// GET /api/broadcasts/:id/holdout-report - 対照群との比較（増分）
+// 配信した群と意図的に外した群の購入率差を返す。増分売上までで、貢献利益は出さない（原価未連携）。
+broadcasts.get('/api/broadcasts/:id/holdout-report', async (c) => {
+  try {
+    const id = c.req.param('id');
+    const broadcast = await getBroadcastById(c.env.DB, id);
+    if (!broadcast) {
+      return c.json({ success: false, error: 'Broadcast not found' }, 404);
+    }
+    const denied = await requireLineAccountAccess(c, broadcast.line_account_id);
+    if (denied) return denied;
+    if (!broadcast.sent_at) {
+      return c.json({ success: false, error: '未配信のため集計できません' }, 400);
+    }
+
+    // 076 未適用の環境では列が無い。その場合は「対照群なし」として集計する。
+    const raw = await c.env.DB
+      .prepare('SELECT holdout_pct, holdout_count FROM broadcasts WHERE id = ?')
+      .bind(id)
+      .first<{ holdout_pct: number | null; holdout_count: number | null }>()
+      .catch(() => null);
+
+    const days = Number(c.req.query('days') ?? '7');
+    const report = await getBroadcastHoldoutReport(c.env.DB, {
+      broadcastId: id,
+      sentAt: broadcast.sent_at,
+      totalCount: broadcast.total_count,
+      holdoutCount: raw?.holdout_count ?? 0,
+      holdoutPct: raw?.holdout_pct ?? 0,
+      windowDays: Number.isFinite(days) ? days : 7,
+    });
+
+    return c.json({ success: true, data: report });
+  } catch (err) {
+    console.error('GET /api/broadcasts/:id/holdout-report error:', err);
+    return c.json({ success: false, error: 'Internal server error' }, 500);
+  }
+});
+
 // GET /api/broadcasts/:id/detail - content + delivery/click metrics
 broadcasts.get('/api/broadcasts/:id/detail', async (c) => {
   try {
@@ -865,6 +906,8 @@ broadcasts.post('/api/broadcasts', async (c) => {
       lineAccountId?: string | null;
       altText?: string | null;
       isTest?: boolean;
+      /** 計測用に配信しない対照群の割合（%）。0 なら従来どおり全員に送る */
+      holdoutPct?: number | null;
     }>();
 
     if (!body.title || !body.messageType || !body.messageContent || !body.targetType) {
@@ -899,6 +942,20 @@ broadcasts.post('/api/broadcasts', async (c) => {
       return c.json({ success: false, error: NOTIFICATION_TEXT_ERROR }, 400);
     }
 
+    // 全員配信は LINE の一括配信APIで宛先を選べないため、対照群を作れない。
+    // 黙って無視すると「対照群あり」のつもりで増分を語ってしまうので、ここで止める。
+    const holdoutPct = normalizeHoldoutPct(body.holdoutPct ?? 0);
+    if (holdoutPct > 0 && body.targetType === 'all') {
+      return c.json(
+        {
+          success: false,
+          error:
+            '全員配信では対照群を作れません（LINE一括配信は宛先を選べません）。セグメント配信かタグ配信を使ってください',
+        },
+        400,
+      );
+    }
+
     const broadcast = await createBroadcast(c.env.DB, {
       title: body.title,
       messageType: body.messageType,
@@ -917,6 +974,7 @@ broadcasts.post('/api/broadcasts', async (c) => {
     if (body.lineAccountId) { updates.push('line_account_id = ?'); binds.push(body.lineAccountId); }
     if (body.altText) { updates.push('alt_text = ?'); binds.push(body.altText); }
     if (body.isTest !== undefined) { updates.push('is_test = ?'); binds.push(body.isTest ? 1 : 0); }
+    if (holdoutPct > 0) { updates.push('holdout_pct = ?'); binds.push(holdoutPct); }
     if (updates.length > 0) {
       binds.push(broadcast.id);
       await c.env.DB.prepare(`UPDATE broadcasts SET ${updates.join(', ')} WHERE id = ?`)

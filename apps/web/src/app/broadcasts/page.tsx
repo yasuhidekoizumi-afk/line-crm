@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useMemo, Suspense } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import type { Tag } from '@line-crm/shared'
-import { api, type ApiBroadcast, type ApiBroadcastDetail, type EmergencyStatus } from '@/lib/api'
+import { api, type ApiBroadcast, type ApiBroadcastDetail, type ApiBroadcastHoldoutReport, type EmergencyStatus } from '@/lib/api'
 import { fermentApi, type Segment } from '@/lib/ferment-api'
 import { useAccount } from '@/contexts/account-context'
 import ConfirmDialog from '@/components/confirm-dialog'
@@ -403,6 +403,8 @@ function BroadcastsPageInner() {
   const [showCreate, setShowCreate] = useState(!!initialDraft || !!aiAction)
   const [editingBroadcast, setEditingBroadcast] = useState<ApiBroadcast | null>(null)
   const [selectedDetail, setSelectedDetail] = useState<ApiBroadcastDetail | null>(null)
+  // 対照群との比較（増分）。詳細を開いたときだけ取りに行く
+  const [holdoutReport, setHoldoutReport] = useState<ApiBroadcastHoldoutReport | null>(null)
   // 失敗理由の行内展開（ホバー依存の解消・タップでも表示できるように）
   const [expandedErrorId, setExpandedErrorId] = useState<string | null>(null)
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null)
@@ -637,9 +639,17 @@ function BroadcastsPageInner() {
   const handleOpenDetail = async (id: string) => {
     setDetailLoadingId(id)
     setError('')
+    setHoldoutReport(null)
     try {
       const res = await api.broadcasts.detail(id)
-      if (res.success) setSelectedDetail(res.data)
+      if (res.success) {
+        setSelectedDetail(res.data)
+        // 未配信・対照群なしでも呼ぶ（画面で理由を出すため）
+        void api.broadcasts
+          .holdoutReport(id)
+          .then((r) => setHoldoutReport(r.success ? r.data : null))
+          .catch(() => setHoldoutReport(null))
+      }
       else setError(res.error)
     } catch {
       setError('配信詳細の読み込みに失敗しました。')
@@ -945,6 +955,74 @@ function BroadcastsPageInner() {
             )}
             <span className="text-gray-400">送信時刻から24時間の解除数 ÷ 配信成功数</span>
           </div>
+
+          {holdoutReport && selectedDetail.sentAt && (
+            <div className="border-b border-gray-100 px-5 py-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-sm font-semibold text-gray-900">
+                  この配信で増えた分（{holdoutReport.windowDays}日・対照群との差）
+                </h3>
+                <span className="text-[11px] text-gray-400">
+                  配信した群と、意図的に送らなかった群の購入率の比較
+                </span>
+              </div>
+
+              {holdoutReport.verdict === 'no-holdout' ? (
+                <p className="mt-2 text-xs leading-5 text-gray-500">
+                  この配信には対照群がありません。増分は測れません。下の「配信からの売上」は帰属（少なくともこれだけ）であり、増分ではありません。
+                </p>
+              ) : (
+                <>
+                  <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                    <div className="rounded-md bg-gray-50 p-4">
+                      <div className="text-xs text-gray-500">増分売上</div>
+                      <div className={`mt-1 text-xl font-semibold ${(holdoutReport.incrementalRevenue ?? 0) > 0 ? 'text-green-700' : 'text-gray-900'}`}>
+                        {holdoutReport.incrementalRevenue != null
+                          ? `¥${holdoutReport.incrementalRevenue.toLocaleString('ja-JP')}`
+                          : '—'}
+                      </div>
+                      <div className="mt-1 text-xs text-gray-500">
+                        増分 {holdoutReport.incrementalOrders ?? '—'}件
+                        {holdoutReport.aov != null && ` / 平均 ¥${holdoutReport.aov.toLocaleString('ja-JP')}`}
+                      </div>
+                    </div>
+                    <div className="rounded-md bg-gray-50 p-4">
+                      <div className="text-xs text-gray-500">配信した群の購入率</div>
+                      <div className="mt-1 text-xl font-semibold text-gray-900">
+                        {holdoutReport.sendPurchaseRatePct != null ? `${holdoutReport.sendPurchaseRatePct}%` : '—'}
+                      </div>
+                      <div className="mt-1 text-xs text-gray-500">
+                        {holdoutReport.sendBuyers.toLocaleString('ja-JP')}人が購入 / 配信 {holdoutReport.sendCount.toLocaleString('ja-JP')}人
+                      </div>
+                    </div>
+                    <div className="rounded-md bg-gray-50 p-4">
+                      <div className="text-xs text-gray-500">送らなかった群の購入率</div>
+                      <div className="mt-1 text-xl font-semibold text-gray-900">
+                        {holdoutReport.holdoutPurchaseRatePct != null ? `${holdoutReport.holdoutPurchaseRatePct}%` : '—'}
+                      </div>
+                      <div className="mt-1 text-xs text-gray-500">
+                        {holdoutReport.holdoutBuyers.toLocaleString('ja-JP')}人が購入 / 対照群 {holdoutReport.holdoutCount.toLocaleString('ja-JP')}人
+                      </div>
+                    </div>
+                  </div>
+                  <p className="mt-2 text-xs text-gray-600">
+                    購入率の差 <span className="font-semibold">{holdoutReport.liftPctPoints ?? '—'}pt</span>
+                    {holdoutReport.minDetectableLiftPctPoints != null
+                      && `（この母数で判定できるのは ${holdoutReport.minDetectableLiftPctPoints}pt 以上の差）`}
+                    {holdoutReport.pValue != null && ` / p=${holdoutReport.pValue < 0.001 ? '<0.001' : holdoutReport.pValue.toFixed(3)}`}
+                  </p>
+                </>
+              )}
+
+              {holdoutReport.notes.length > 0 && (
+                <ul className="mt-2 space-y-1">
+                  {holdoutReport.notes.map((note) => (
+                    <li key={note} className="text-[11px] leading-5 text-gray-500">・{note}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
 
           {selectedDetail.attribution && (
             <div className="border-b border-gray-100 px-5 py-4">
