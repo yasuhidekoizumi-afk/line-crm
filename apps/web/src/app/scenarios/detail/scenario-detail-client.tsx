@@ -3,7 +3,8 @@
 import { useState, useEffect, useCallback } from 'react'
 
 import Link from 'next/link'
-import type { Scenario, ScenarioStep, ScenarioTriggerType, MessageType } from '@line-crm/shared'
+import type { Scenario, ScenarioStep, ScenarioTriggerType, MessageType, Tag } from '@line-crm/shared'
+import GachaEditor from '@/components/scenarios/gacha-editor'
 import { api } from '@/lib/api'
 import Header from '@/components/layout/header'
 import FlexPreviewComponent from '@/components/flex-preview'
@@ -92,6 +93,18 @@ export default function ScenarioDetailClient({ scenarioId }: { scenarioId: strin
   const [stepForm, setStepForm] = useState<StepFormState>(emptyStepForm)
   const [stepSaving, setStepSaving] = useState(false)
   const [stepError, setStepError] = useState('')
+  // ガチャ設定（ステップ単位）と、付与タグの選択肢
+  const [gachaStep, setGachaStep] = useState<ScenarioStep | null>(null)
+  const [tags, setTags] = useState<Tag[]>([])
+
+  useEffect(() => {
+    void api.tags
+      .list()
+      .then((res) => {
+        if (res.success) setTags(res.data)
+      })
+      .catch(() => setTags([]))
+  }, [])
 
   const loadScenario = useCallback(async () => {
     setLoading(true)
@@ -547,6 +560,17 @@ export default function ScenarioDetailClient({ scenarioId }: { scenarioId: strin
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
+                      {step.stepKind === 'gacha' && (
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                          抽選
+                        </span>
+                      )}
+                      <button
+                        onClick={() => setGachaStep(step)}
+                        className="text-xs text-amber-700 hover:text-amber-800 px-2 py-1 rounded hover:bg-amber-50 transition-colors min-h-[44px] flex items-center"
+                      >
+                        ガチャ
+                      </button>
                       <button
                         onClick={() => openEditStep(step)}
                         className="text-xs text-green-600 hover:text-green-700 px-2 py-1 rounded hover:bg-green-50 transition-colors min-h-[44px] flex items-center"
@@ -566,6 +590,20 @@ export default function ScenarioDetailClient({ scenarioId }: { scenarioId: strin
           </div>
         )}
       </div>
+
+      {gachaStep && scenario && (
+        <GachaEditor
+          scenarioId={id}
+          stepId={gachaStep.id}
+          stepOrder={gachaStep.stepOrder}
+          stepOrders={scenario.steps
+            .filter((s) => s.stepOrder > gachaStep.stepOrder)
+            .map((s) => s.stepOrder)}
+          tags={tags}
+          onClose={() => setGachaStep(null)}
+          onSaved={loadScenario}
+        />
+      )}
     </div>
   )
 }

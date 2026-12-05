@@ -384,6 +384,46 @@ export const api = {
       }),
     delete: (id: string) =>
       fetchApi<ApiResponse<null>>(`/api/scenarios/${id}`, { method: 'DELETE' }),
+    /** ガチャ設定の取得（設定確率と実測当選率） */
+    getGacha: (id: string, stepId: string) =>
+      fetchApi<ApiResponse<{
+        stepId: string
+        stepKind: string
+        totalDraws: number
+        prizes: Array<{
+          id: string
+          name: string
+          weight: number
+          tagId: string | null
+          messageType: string
+          messageContent: string
+          nextStepOrder: number | null
+          configuredPct: number | null
+          drawn: number
+          drawnPct: number | null
+        }>
+      }>>(`/api/scenarios/${id}/steps/${stepId}/gacha`),
+    saveGacha: (
+      id: string,
+      stepId: string,
+      prizes: Array<{
+        name: string
+        weight: number
+        tagId?: string | null
+        messageType?: string
+        messageContent: string
+        nextStepOrder?: number | null
+      }>,
+    ) =>
+      fetchApi<ApiResponse<{ stepId: string; stepKind: string; prizes: number }>>(
+        `/api/scenarios/${id}/steps/${stepId}/gacha`,
+        { method: 'PUT', body: JSON.stringify({ prizes }) },
+      ),
+    clearGacha: (id: string, stepId: string) =>
+      fetchApi<ApiResponse<{ stepId: string; stepKind: string }>>(
+        `/api/scenarios/${id}/steps/${stepId}/gacha`,
+        { method: 'DELETE' },
+      ),
     addStep: (id: string, data: Omit<ScenarioStep, 'id' | 'scenarioId' | 'createdAt'>) =>
       fetchApi<ApiResponse<ScenarioStep>>(`/api/scenarios/${id}/steps`, {
         method: 'POST',
