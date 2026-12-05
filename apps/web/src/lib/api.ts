@@ -406,6 +406,19 @@ export const api = {
   email: {
     /** メール到達可能数（Shopifyの同意を正とする） */
     audience: () => fetchApi<ApiResponse<ApiEmailAudience>>('/api/email/audience'),
+    /** LINE未到達 × メール同意の対象者 */
+    crossChannelAudience: (limit = 50) =>
+      fetchApi<ApiResponse<{
+        total: number
+        recipients: Array<{ email: string; customerId: string | null; displayName: string | null }>
+        suppressionWindowDays: number
+      }>>(`/api/email/cross-channel/audience?limit=${limit}`),
+    /** 実送信（dryRunが既定）。dryRun:false のときだけ送る */
+    crossChannelSend: (payload: { subject: string; html: string; dryRun: boolean; limit?: number }) =>
+      fetchApi<ApiResponse<{ dryRun: boolean; targeted: number; sent: number; failed: number; errors: string[] }>>(
+        '/api/email/cross-channel/send',
+        { method: 'POST', body: JSON.stringify(payload) },
+      ),
     /** Shopifyから同意状態を取得（1回で全件は終わらない） */
     syncConsent: (maxPages = 20) =>
       fetchApi<ApiResponse<{ pages: number; fetched: number; upserted: number; completed: boolean; errors: string[] }>>(
