@@ -271,6 +271,21 @@ export interface ApiBroadcastHoldoutReport {
   notes: string[]
 }
 
+export interface ApiEmailAudience {
+  /** 同意済みでメールアドレスを持つ総数（Shopify由来） */
+  subscribedTotal: number
+  contactsTotal: number
+  lineBlocked: number
+  /** ブロック層のうちメールで届く人数 */
+  blockedMailable: number
+  /** フォロー中でメールでも届く人数 */
+  followerMailable: number
+  /** メールはあるが同意がない人数（再同意の余地） */
+  blockedHasEmailNoConsent: number
+  lastSyncedAt: string | null
+  syncCompleted: boolean
+}
+
 export const api = {
   system: {
     status: () => fetchApi<ApiResponse<SystemStatus>>('/api/system/status'),
@@ -387,6 +402,16 @@ export const api = {
       fetchApi<ApiResponse<null>>(`/api/scenarios/${id}/steps/${stepId}`, {
         method: 'DELETE',
       }),
+  },
+  email: {
+    /** メール到達可能数（Shopifyの同意を正とする） */
+    audience: () => fetchApi<ApiResponse<ApiEmailAudience>>('/api/email/audience'),
+    /** Shopifyから同意状態を取得（1回で全件は終わらない） */
+    syncConsent: (maxPages = 20) =>
+      fetchApi<ApiResponse<{ pages: number; fetched: number; upserted: number; completed: boolean; errors: string[] }>>(
+        '/api/email/sync-consent',
+        { method: 'POST', body: JSON.stringify({ maxPages }) },
+      ),
   },
   broadcasts: {
     list: (params?: {
