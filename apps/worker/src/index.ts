@@ -14,6 +14,7 @@ import { friends } from './routes/friends.js';
 import { tags } from './routes/tags.js';
 import { scenarios } from './routes/scenarios.js';
 import { broadcasts } from './routes/broadcasts.js';
+import { emailAudience } from './routes/email-audience.js';
 import { crmWeekly } from './routes/crm-weekly.js';
 import { crmCampaignReport } from './routes/crm-campaign-report.js';
 import { users } from './routes/users.js';
@@ -380,6 +381,7 @@ app.route('/', rakuten);
 app.route('/', rakutenMailmag);
 // CS Phase 2: AI下書き生成
 app.route('/', aiDraft);
+app.route('/', emailAudience);
 // Judge.me webhook（同梱カードレビュー→ポイント付与）
 app.route('/', judgeme);
 app.route('/', cronWatchdog);
