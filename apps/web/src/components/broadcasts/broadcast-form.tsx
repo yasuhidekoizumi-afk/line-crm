@@ -39,6 +39,8 @@ interface FormState {
   scheduledAt: string
   sendMode: SendMode
   isTest: boolean
+  /** 計測用の対照群（%）。0 なら全員配信 */
+  holdoutPct: number
 }
 
 export default function BroadcastForm({ tags, onSuccess, onCancel, initialDraft, segments = [], editId }: BroadcastFormProps) {
@@ -64,6 +66,7 @@ export default function BroadcastForm({ tags, onSuccess, onCancel, initialDraft,
     scheduledAt: initialDraft?.scheduledAt ?? '',
     sendMode: 'draft',
     isTest: initialDraft?.isTest ?? false,
+    holdoutPct: initialDraft?.holdoutPct ?? 0,
   })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -316,6 +319,8 @@ export default function BroadcastForm({ tags, onSuccess, onCancel, initialDraft,
           ? form.scheduledAt + ':00.000+09:00'
           : null,
         isTest: form.isTest,
+        // 全員配信はLINE一括配信で宛先を選べないため、対照群は指定できない
+        holdoutPct: form.targetType === 'all' ? 0 : form.holdoutPct,
       }
       const res = editId
         ? await api.broadcasts.update(editId, payload)
@@ -371,6 +376,21 @@ export default function BroadcastForm({ tags, onSuccess, onCancel, initialDraft,
           </label>
           <p className="mt-1 text-[11px] leading-5 text-gray-500">
             テスト配信は同日重複除外の対象外にします。送信先の人数集計は通常配信と同じです。
+          </p>
+          <label className="mt-3 flex items-center gap-2 text-sm text-gray-700">
+            <input
+              type="checkbox"
+              className="h-4 w-4 rounded border-gray-300 text-green-600 focus:ring-green-500"
+              checked={form.holdoutPct > 0}
+              disabled={form.targetType === 'all'}
+              onChange={(e) => setForm({ ...form, holdoutPct: e.target.checked ? 5 : 0 })}
+            />
+            計測用の対照群を5%残す
+          </label>
+          <p className="mt-1 text-[11px] leading-5 text-gray-500">
+            {form.targetType === 'all'
+              ? '全員配信では対照群を作れません（LINEの一括配信は宛先を選べません）。セグメント配信かタグ配信を選んでください。'
+              : '対象の5%には送らずに、配信した群との購入率の差で増分を測ります。ポイント失効案内・注文/配送など、届かないと困る通知では外さないでください。'}
           </p>
         </div>
 

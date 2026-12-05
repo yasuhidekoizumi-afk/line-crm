@@ -244,6 +244,33 @@ export interface LineOfficialFriendInsightSummary {
   }[]
 }
 
+export interface ApiBroadcastHoldoutReport {
+  broadcastId: string
+  /** 配信日から何日分を集計したか */
+  windowDays: number
+  /** 配信した人数（送信控えの実数） */
+  sendCount: number
+  /** 意図的に外した人数 */
+  holdoutCount: number
+  sendBuyers: number
+  holdoutBuyers: number
+  sendRevenue: number
+  holdoutRevenue: number
+  sendPurchaseRatePct: number | null
+  holdoutPurchaseRatePct: number | null
+  /** 購入率の差（ポイント）。これが増分 */
+  liftPctPoints: number | null
+  incrementalOrders: number | null
+  /** 増分売上（円）。貢献利益ではない */
+  incrementalRevenue: number | null
+  aov: number | null
+  pValue: number | null
+  /** この母数で検出できる最小の差（ポイント） */
+  minDetectableLiftPctPoints: number | null
+  verdict: 'ok' | 'no-uplift' | 'insufficient' | 'no-holdout'
+  notes: string[]
+}
+
 export const api = {
   system: {
     status: () => fetchApi<ApiResponse<SystemStatus>>('/api/system/status'),
@@ -431,6 +458,8 @@ export const api = {
       lineAccountId?: string | null
       altText?: string | null
       isTest?: boolean
+      /** 計測用に対照群へ回す割合（%）。0 なら全員配信 */
+      holdoutPct?: number
     }) =>
       fetchApi<ApiResponse<ApiBroadcast>>('/api/broadcasts', {
         method: 'POST',
@@ -459,6 +488,9 @@ export const api = {
       fetchApi<ApiResponse<null>>(`/api/broadcasts/${id}`, { method: 'DELETE' }),
     send: (id: string) =>
       fetchApi<ApiResponse<ApiBroadcast>>(`/api/broadcasts/${id}/send`, { method: 'POST' }),
+    /** 対照群との比較（増分）。days は配信日からの計測日数 */
+    holdoutReport: (id: string, days = 7) =>
+      fetchApi<ApiResponse<ApiBroadcastHoldoutReport>>(`/api/broadcasts/${id}/holdout-report?days=${days}`),
     reset: (id: string) =>
       fetchApi<ApiResponse<ApiBroadcast>>(`/api/broadcasts/${id}/reset`, { method: 'POST' }),
     archive: (id: string) =>

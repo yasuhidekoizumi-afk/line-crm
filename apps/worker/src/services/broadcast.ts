@@ -14,6 +14,8 @@ import { LineClient as LineClientImpl } from '@line-crm/line-sdk';
 import type { Message } from '@line-crm/line-sdk';
 import { calculateStaggerDelay, sleep, addMessageVariation } from './stealth.js';
 import { assertLineBroadcastAllowed } from './delivery-safety.js';
+import { recordBroadcastHoldouts } from './broadcast-holdout.js';
+import { splitHoldout } from '../utils/broadcast-holdout.js';
 import { insertMessageLogsChunked, type MessageLogRow } from './message-log.js';
 
 const MULTICAST_BATCH_SIZE = 500;
@@ -246,6 +248,54 @@ async function resolveFriendIdsByLineUserIds(
   return map;
 }
 
+/**
+ * 対照群（holdout）を外し、外した人を送信前に記録する。
+ *
+ * 記録に失敗したら外すのをやめる（誰を外したか説明できない配信を作らない）。
+ * 記録が一部だけ入った場合は、その配信の記録を消してから全員に送る。
+ * 配信を止めるより「送って記録が無い」ほうが事故として軽いため、ここでは throw しない。
+ */
+async function applyBroadcastHoldout<T>(
+  db: D1Database,
+  broadcastId: string,
+  holdoutPct: number,
+  targets: T[],
+  key: (item: T) => string,
+  lineUserId: (item: T) => string,
+): Promise<{ recipients: T[]; holdoutCount: number; appliedPct: number }> {
+  if (holdoutPct <= 0 || targets.length === 0) {
+    return { recipients: targets, holdoutCount: 0, appliedPct: 0 };
+  }
+  const split = splitHoldout(targets, { broadcastId, pct: holdoutPct, key });
+  if (split.held.length === 0) {
+    return { recipients: targets, holdoutCount: 0, appliedPct: 0 };
+  }
+
+  const record = await recordBroadcastHoldouts(
+    db,
+    broadcastId,
+    split.held.map((item) => ({
+      friendId: key(item),
+      lineUserId: lineUserId(item),
+      bucket: split.bucketByKey.get(key(item)) ?? -1,
+    })),
+  );
+
+  if (record.failed > 0 || record.inserted === 0) {
+    console.error(
+      `[holdout] 記録に失敗したため対照群を中止 (broadcast=${broadcastId} failed=${record.failed} ${record.firstError ?? ''})`,
+    );
+    try {
+      await db.prepare('DELETE FROM broadcast_holdouts WHERE broadcast_id = ?').bind(broadcastId).run();
+    } catch (error) {
+      console.warn('[holdout] rollback failed:', error);
+    }
+    return { recipients: targets, holdoutCount: 0, appliedPct: 0 };
+  }
+
+  return { recipients: split.send, holdoutCount: split.held.length, appliedPct: split.appliedPct };
+}
+
 /** 控えの書き込み失敗を、配信IDと件数付きで必ず残す（黙って捨てない） */
 function warnIfMessageLogsFailed(
   kind: string,
@@ -345,6 +395,11 @@ export async function processBroadcastSend(
   let successCount = 0;
   let failedCount = 0;
   let dedupeSkippedCount = 0;
+  // 対照群（holdout）。0 なら従来どおり全員配信。
+  const broadcastHoldoutPct =
+    (broadcast as unknown as { holdout_pct?: number | null }).holdout_pct ?? 0;
+  let holdoutCount = 0;
+  let holdoutAppliedPct = 0;
   const errorMessages: string[] = [];
   const aggregationUnit = broadcast.target_type === 'all'
     ? null
@@ -389,13 +444,24 @@ export async function processBroadcastSend(
           (!broadcast.line_account_id ||
             (f as unknown as { line_account_id?: string | null }).line_account_id === broadcast.line_account_id),
       );
-      const followingFriends = uniqueBySendableLineUserId(rawFollowingFriends, activeDedupeContext);
+      let followingFriends = uniqueBySendableLineUserId(rawFollowingFriends, activeDedupeContext);
       if (followingFriends.length !== rawFollowingFriends.length) {
         dedupeSkippedCount += rawFollowingFriends.length - followingFriends.length;
         console.warn(
           `Broadcast ${broadcastId} skipped ${rawFollowingFriends.length - followingFriends.length} duplicate line_user_id recipients`,
         );
       }
+      const tagHoldout = await applyBroadcastHoldout(
+        db,
+        broadcast.id,
+        broadcastHoldoutPct,
+        followingFriends,
+        (f) => f.id,
+        (f) => f.line_user_id,
+      );
+      followingFriends = tagHoldout.recipients;
+      holdoutCount = tagHoldout.holdoutCount;
+      holdoutAppliedPct = tagHoldout.appliedPct;
       totalCount = followingFriends.length;
 
       // Send in batches with stealth delays to mimic human patterns
@@ -473,13 +539,24 @@ export async function processBroadcastSend(
       const rawValidFriends = friends.filter((f): f is { id: string; line_user_id: string } =>
         isSendableLineUserId(f.line_user_id),
       );
-      const validFriends = uniqueBySendableLineUserId(rawValidFriends, activeDedupeContext);
+      let validFriends = uniqueBySendableLineUserId(rawValidFriends, activeDedupeContext);
       if (validFriends.length !== rawValidFriends.length) {
         dedupeSkippedCount += rawValidFriends.length - validFriends.length;
         console.warn(
           `Broadcast ${broadcastId} skipped ${rawValidFriends.length - validFriends.length} duplicate line_user_id recipients`,
         );
       }
+      const individualHoldout = await applyBroadcastHoldout(
+        db,
+        broadcast.id,
+        broadcastHoldoutPct,
+        validFriends,
+        (f) => f.id,
+        (f) => f.line_user_id,
+      );
+      validFriends = individualHoldout.recipients;
+      holdoutCount = individualHoldout.holdoutCount;
+      holdoutAppliedPct = individualHoldout.appliedPct;
       totalCount = validFriends.length;
 
       const now = jstNow();
@@ -528,6 +605,24 @@ export async function processBroadcastSend(
         );
       }
       lineUserIds.splice(0, lineUserIds.length, ...uniqueLineUserIds);
+
+      // 対照群: friend_id が引ける相手だけを抽選する（引けない人は計測できないので必ず配信）
+      const friendIdByLineUserId = await resolveFriendIdsByLineUserIds(db, lineUserIds);
+      const holdoutCandidates = lineUserIds.filter((id) => friendIdByLineUserId.has(id));
+      const segmentHoldout = await applyBroadcastHoldout(
+        db,
+        broadcast.id,
+        broadcastHoldoutPct,
+        holdoutCandidates,
+        (id) => friendIdByLineUserId.get(id) as string,
+        (id) => id,
+      );
+      if (segmentHoldout.holdoutCount > 0) {
+        const sendable = new Set(segmentHoldout.recipients);
+        lineUserIds.splice(0, lineUserIds.length, ...lineUserIds.filter((id) => sendable.has(id)));
+      }
+      holdoutCount = segmentHoldout.holdoutCount;
+      holdoutAppliedPct = segmentHoldout.appliedPct;
       totalCount = lineUserIds.length;
 
       // Send in batches with stealth delays
@@ -608,6 +703,18 @@ export async function processBroadcastSend(
       failedCount,
       errorSummary,
     });
+
+    // 対照群の実績。076 未適用の環境では列が無いので、失敗しても配信処理は壊さない。
+    if (holdoutCount > 0 || holdoutAppliedPct > 0) {
+      try {
+        await db
+          .prepare('UPDATE broadcasts SET holdout_pct = ?, holdout_count = ? WHERE id = ?')
+          .bind(holdoutAppliedPct, holdoutCount, broadcastId)
+          .run();
+      } catch (err) {
+        console.warn(`[holdout] 実績の保存に失敗 (broadcast=${broadcastId}):`, err);
+      }
+    }
 
     // 配信直後の解除数スナップショット（068: ブロック率計測の基準点）。
     // 失敗してもブロック率計測だけは止めないため握りつぶす。
