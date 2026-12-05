@@ -15,6 +15,7 @@ import { tags } from './routes/tags.js';
 import { scenarios } from './routes/scenarios.js';
 import { broadcasts } from './routes/broadcasts.js';
 import { emailAudience } from './routes/email-audience.js';
+import { syncEmailContacts } from './services/email-audience.js';
 import { crmWeekly } from './routes/crm-weekly.js';
 import { crmCampaignReport } from './routes/crm-campaign-report.js';
 import { users } from './routes/users.js';
@@ -622,6 +623,23 @@ async function scheduled(_event: ScheduledEvent, env: Env['Bindings'], _ctx: Exe
     );
   } else if (cronExpr === '0 0 * * *') {
     jobs.push(sendDailySummary(env));
+    // メール同意状態の同期（Shopify）。1日20ページ（約5,000件）ずつ進め、
+    // 終わったら先頭から取り直す。全件を一度に舐めるとWorkerの制限に当たる。
+    jobs.push(
+      (async () => {
+        const token = env.SHOPIFY_ADMIN_TOKEN;
+        const shopDomain = env.SHOPIFY_SHOP_DOMAIN;
+        if (!token || !shopDomain) {
+          console.warn('[email-sync] skipped: SHOPIFY_ADMIN_TOKEN / SHOPIFY_SHOP_DOMAIN が未設定');
+          return;
+        }
+        const r = await syncEmailContacts(env.DB, { shopDomain, token, maxPages: 20 });
+        console.log(
+          `[email-sync] pages=${r.pages} fetched=${r.fetched} upserted=${r.upserted} completed=${r.completed}` +
+            (r.errors.length > 0 ? ` errors=${r.errors[0]}` : ''),
+        );
+      })().catch((e) => console.error('[email-sync] error:', e)),
+    );
     // 送信24h経過した配信のブロック率を計算（068）
     jobs.push(
       import('./services/broadcast-block-metrics.js')
