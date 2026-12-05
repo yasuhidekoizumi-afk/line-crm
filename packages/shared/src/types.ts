@@ -101,6 +101,8 @@ export type BroadcastMessageType = MessageType | "multi";
 export interface ScenarioStep {
   /** 主キー (UUIDv4) */
   id: string;
+  /** ステップの種類。'gacha' のときは抽選ノード（未設定は 'message'） */
+  stepKind?: 'message' | 'gacha';
   /** 所属するシナリオID */
   scenarioId: string;
   /** ステップ順序 (1始まり) */

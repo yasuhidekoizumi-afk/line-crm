@@ -41,6 +41,7 @@ function serializeScenario(row: DbScenario) {
 function serializeStep(row: DbScenarioStep) {
   return {
     id: row.id,
+    stepKind: (row as unknown as { step_kind?: string }).step_kind ?? 'message',
     scenarioId: row.scenario_id,
     stepOrder: row.step_order,
     delayMinutes: row.delay_minutes,
