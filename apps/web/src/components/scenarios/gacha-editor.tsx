@@ -49,6 +49,9 @@ export default function GachaEditor({
   const [rows, setRows] = useState<PrizeRow[]>([{ ...EMPTY_ROW }])
   const [draws, setDraws] = useState<DrawStat[]>([])
   const [totalDraws, setTotalDraws] = useState(0)
+  const [recentDraws, setRecentDraws] = useState<
+    Array<{ prize_name: string; created_at: string; display_name: string }>
+  >([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -71,6 +74,7 @@ export default function GachaEditor({
         )
         setDraws(res.data.prizes.map((p) => ({ name: p.name, drawn: p.drawn, drawnPct: p.drawnPct })))
         setTotalDraws(res.data.totalDraws)
+        setRecentDraws(res.data.recentDraws ?? [])
       } else {
         setError(res.error)
       }
@@ -271,6 +275,30 @@ export default function GachaEditor({
             <p className="text-[11px] text-gray-500">
               合計の重み: {totalWeight}（{rows.length}賞 / 累計抽選 {totalDraws}件）
             </p>
+
+            {recentDraws.length > 0 && (
+              <div>
+                <h3 className="mt-3 text-xs font-semibold text-gray-700">最近の抽選履歴（直近20件）</h3>
+                <table className="mt-1 w-full text-left text-xs text-gray-600">
+                  <thead>
+                    <tr className="border-b border-gray-200 text-[11px] text-gray-500">
+                      <th className="py-1 pr-2 font-medium">結果</th>
+                      <th className="py-1 pr-2 font-medium">友だち</th>
+                      <th className="py-1 font-medium">日時</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recentDraws.map((d, i) => (
+                      <tr key={i} className="border-b border-gray-100">
+                        <td className="py-1 pr-2">{d.prize_name}</td>
+                        <td className="py-1 pr-2">{d.display_name}</td>
+                        <td className="py-1 text-gray-500">{d.created_at.slice(0, 16).replace('T', ' ')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
 

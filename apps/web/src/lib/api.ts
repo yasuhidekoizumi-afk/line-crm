@@ -402,6 +402,7 @@ export const api = {
           drawn: number
           drawnPct: number | null
         }>
+        recentDraws: Array<{ prize_name: string; created_at: string; display_name: string }>
       }>>(`/api/scenarios/${id}/steps/${stepId}/gacha`),
     saveGacha: (
       id: string,
