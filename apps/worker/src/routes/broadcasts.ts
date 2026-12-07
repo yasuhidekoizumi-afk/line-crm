@@ -13,6 +13,7 @@ import { processBroadcastSend, resolveBroadcastLineClient, buildMessages, isSend
 import { getBroadcastBlockStats } from '../services/broadcast-block-metrics.js';
 import { getBroadcastAttribution } from '../services/broadcast-attribution.js';
 import { getBroadcastHoldoutReport } from '../services/broadcast-holdout.js';
+import { computePendingBroadcastOutcomes, getEfficiencySummary } from '../services/broadcast-outcomes.js';
 import { normalizeHoldoutPct } from '../utils/broadcast-holdout.js';
 import { detectClaimWarnings, extractTextForValidation, extractUrls, findTooLongText } from '../utils/broadcast-preflight.js';
 import { getSegmentLineUserIds, getSegmentAudienceBreakdown } from '@line-crm/db';
@@ -808,6 +809,34 @@ broadcasts.post('/api/broadcasts/target-count', async (c) => {
 });
 
 // GET /api/broadcasts/:id - get single
+// POST /api/broadcasts/outcomes/backfill — 成果スナップショットを手で進める
+// 通常は日次cronが少しずつ計算する。遡ってすぐ見たいとき用。
+broadcasts.post('/api/broadcasts/outcomes/backfill', async (c) => {
+  try {
+    const body = await c.req.json<{ limit?: number }>().catch(() => ({ limit: 10 }));
+    const limit = Math.min(50, Math.max(1, Number(body.limit ?? 10) || 10));
+    return c.json({ success: true, data: await computePendingBroadcastOutcomes(c.env.DB, { limit }) });
+  } catch (err) {
+    console.error('POST /api/broadcasts/outcomes/backfill error:', err);
+    return c.json({ success: false, error: 'Internal server error' }, 500);
+  }
+});
+
+// GET /api/broadcasts/efficiency - 期間横断の配信効率（broadcast_outcomes を合計するだけ）
+// :id より先に登録しないと 'efficiency' が ID として拾われる点に注意。
+broadcasts.get('/api/broadcasts/efficiency', async (c) => {
+  try {
+    const days = Number(c.req.query('days') ?? '30');
+    return c.json({
+      success: true,
+      data: await getEfficiencySummary(c.env.DB, Number.isFinite(days) ? days : 30),
+    });
+  } catch (err) {
+    console.error('GET /api/broadcasts/efficiency error:', err);
+    return c.json({ success: false, error: 'Internal server error' }, 500);
+  }
+});
+
 broadcasts.get('/api/broadcasts/:id', async (c) => {
   try {
     const id = c.req.param('id');

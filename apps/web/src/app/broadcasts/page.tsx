@@ -405,6 +405,20 @@ function BroadcastsPageInner() {
   const [selectedDetail, setSelectedDetail] = useState<ApiBroadcastDetail | null>(null)
   // 対照群との比較（増分）。詳細を開いたときだけ取りに行く
   const [holdoutReport, setHoldoutReport] = useState<ApiBroadcastHoldoutReport | null>(null)
+  // 期間横断の効率（broadcast_outcomes の合計）
+  const [efficiency, setEfficiency] = useState<{
+    days: number
+    broadcasts: number
+    recipients: number
+    clickers: number
+    buyers: number
+    revenue: number
+    incrementalRevenue: number
+    measuredBroadcasts: number
+    revenuePer1000: number
+    incrementalPer1000: number
+    pendingOutcomes: number
+  } | null>(null)
   // 失敗理由の行内展開（ホバー依存の解消・タップでも表示できるように）
   const [expandedErrorId, setExpandedErrorId] = useState<string | null>(null)
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null)
@@ -531,6 +545,16 @@ function BroadcastsPageInner() {
   }, [selectedAccountId, searchQuery, range, targetFilter])
 
   useEffect(() => { load() }, [load])
+
+  // 期間横断の効率。失敗しても配信一覧の操作は止めない（表示だけ出さない）
+  useEffect(() => {
+    void api.broadcasts
+      .efficiency(30)
+      .then((res) => {
+        if (res.success) setEfficiency(res.data)
+      })
+      .catch(() => setEfficiency(null))
+  }, [])
 
   // 予約配信はWorker側で完了するため、画面を開いたままでも状態を反映する。
   // 下書きだけのときは通信しない。予約中・送信中の間だけ定期的に再読込みする。
@@ -768,6 +792,50 @@ function BroadcastsPageInner() {
           <Button onClick={handleNewBroadcast}>+ 新規配信</Button>
         }
       />
+
+      {efficiency && (
+        <div className="mx-6 mt-4 rounded-lg border border-gray-200 bg-white p-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-sm font-semibold text-gray-900">直近{efficiency.days}日の配信効率</h2>
+            <span className="text-[11px] text-gray-500">
+              配信から7日経過した{efficiency.broadcasts}本の合計。未計算 {efficiency.pendingOutcomes}本
+            </span>
+          </div>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <div className="text-[11px] text-gray-500">延べ配信人数</div>
+              <div className="text-lg font-semibold text-gray-900">{efficiency.recipients.toLocaleString('ja-JP')}人</div>
+            </div>
+            <div>
+              <div className="text-[11px] text-gray-500">クリック（識別分）</div>
+              <div className="text-lg font-semibold text-gray-900">
+                {efficiency.clickers.toLocaleString('ja-JP')}人
+                <span className="ml-1 text-xs font-normal text-gray-500">
+                  {efficiency.recipients > 0 ? `${Math.round((efficiency.clickers / efficiency.recipients) * 1000) / 10}%` : '—'}
+                </span>
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-gray-500">購入者 / 売上（7日）</div>
+              <div className="text-lg font-semibold text-gray-900">
+                {efficiency.buyers.toLocaleString('ja-JP')}人 / ¥{efficiency.revenue.toLocaleString('ja-JP')}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-gray-500">1,000人あたり売上</div>
+              <div className="text-lg font-semibold text-gray-900">
+                ¥{efficiency.revenuePer1000.toLocaleString('ja-JP')}
+              </div>
+            </div>
+          </div>
+          <p className="mt-2 text-[11px] leading-5 text-gray-500">
+            対照群つきで測定できた配信は{efficiency.measuredBroadcasts}本。その増分は ¥
+            {efficiency.incrementalRevenue.toLocaleString('ja-JP')}
+            （1,000人あたり ¥{efficiency.incrementalPer1000.toLocaleString('ja-JP')}）。
+            広告費が無いためROASは算出していません。
+          </p>
+        </div>
+      )}
 
       {/* Error */}
       {error && (
