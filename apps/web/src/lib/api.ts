@@ -588,6 +588,21 @@ export const api = {
       fetchApi<ApiResponse<null>>(`/api/broadcasts/${id}`, { method: 'DELETE' }),
     send: (id: string) =>
       fetchApi<ApiResponse<ApiBroadcast>>(`/api/broadcasts/${id}/send`, { method: 'POST' }),
+    /** 期間横断の配信効率（broadcast_outcomes の合計） */
+    efficiency: (days = 30) =>
+      fetchApi<ApiResponse<{
+        days: number
+        broadcasts: number
+        recipients: number
+        clickers: number
+        buyers: number
+        revenue: number
+        incrementalRevenue: number
+        measuredBroadcasts: number
+        revenuePer1000: number
+        incrementalPer1000: number
+        pendingOutcomes: number
+      }>>(`/api/broadcasts/efficiency?days=${days}`),
     /** 配信文の下書き生成（Gemini）。生成物は送らず、そのまま編集する */
     aiCopy: (payload: { purpose: string; audience?: string; product?: string; tone?: string }) =>
       fetchApi<ApiResponse<{ title: string; body: string; warnings: string[]; length: number }>>(

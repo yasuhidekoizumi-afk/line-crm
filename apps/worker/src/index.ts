@@ -17,6 +17,7 @@ import { broadcasts } from './routes/broadcasts.js';
 import { emailAudience } from './routes/email-audience.js';
 import { scenarioGacha } from './routes/scenario-gacha.js';
 import { syncEmailContacts } from './services/email-audience.js';
+import { computePendingBroadcastOutcomes } from './services/broadcast-outcomes.js';
 import { crmWeekly } from './routes/crm-weekly.js';
 import { crmCampaignReport } from './routes/crm-campaign-report.js';
 import { users } from './routes/users.js';
@@ -625,6 +626,17 @@ async function scheduled(_event: ScheduledEvent, env: Env['Bindings'], _ctx: Exe
     );
   } else if (cronExpr === '0 0 * * *') {
     jobs.push(sendDailySummary(env));
+    // 配信成果のスナップショット（7日経過した配信を1日10件まで計算）。
+    // 期間横断の集計を軽くするため、ここで1行に固定する。
+    jobs.push(
+      computePendingBroadcastOutcomes(env.DB, { limit: 10 })
+        .then((r) => {
+          if (r.computed > 0) console.log(`[broadcast-outcomes] computed=${r.computed}`);
+          if (r.errors.length > 0) console.warn(`[broadcast-outcomes] errors=${r.errors[0]}`);
+        })
+        .catch((e) => console.error('[broadcast-outcomes] error:', e)),
+    );
+
     // メール同意状態の同期（Shopify）。1日20ページ（約5,000件）ずつ進め、
     // 終わったら先頭から取り直す。全件を一度に舐めるとWorkerの制限に当たる。
     jobs.push(
