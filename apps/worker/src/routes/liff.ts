@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { handleShopifyLinkStart } from '../utils/shopify-link-start.js';
 import { verifyLiffIdToken } from '../utils/line-identity.js';
 import {
   getFriendByLineUserId,
@@ -21,6 +22,17 @@ import type { Env } from '../index.js';
 import { recordAuthEvent } from '../services/auth-audit.js';
 
 const liffRoutes = new Hono<Env>();
+
+liffRoutes.get('/api/liff/shopify-link/start', (c) => handleShopifyLinkStart(c.req.raw, c.env));
+
+liffRoutes.use('/api/liff/link-shopify', async (c, next) => {
+  const requestId = crypto.randomUUID();
+  c.header('X-Request-Id', requestId);
+  await next();
+  if (c.res.status >= 400) {
+    console.warn('[link-shopify]', { requestId, status: c.res.status });
+  }
+});
 
 // ─── LINE Login OAuth (bot_prompt=aggressive) ───────────────────
 
@@ -951,7 +963,7 @@ liffRoutes.post('/api/liff/link-shopify', async (c) => {
       return c.json({ success: false, error: 'accessToken または idToken は必須です' }, 400);
     }
 
-    // Shopify 顧客所有確認: Liquid 側で発行した HMAC を必ず検証する。
+    // Shopify 顧客所有確認: App Proxy のログイン確認後にサーバーが発行した HMAC を必ず検証する。
     // 署名が無い/検証できない状態で紐付けを通すと、「他人のShopify顧客IDを
     // 自分のLINEに結び付けてポイントと購入履歴を奪う」経路になるため、
     // 未設定なら機能自体を止める（fail-closed）。

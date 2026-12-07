@@ -53,6 +53,9 @@ jobs:
       - name: LINE linkage placeholder regression tests
         run: node --experimental-strip-types --test apps/worker/tests/line-link-placeholder.test.mjs
 
+      - name: Shopify authenticated LINE link tests
+        run: node --experimental-strip-types --test apps/worker/tests/shopify-link-start.test.ts
+
       - name: Worker build
         run: pnpm --filter worker build
         env:
