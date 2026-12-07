@@ -956,6 +956,61 @@ function BroadcastsPageInner() {
             <span className="text-gray-400">送信時刻から24時間の解除数 ÷ 配信成功数</span>
           </div>
 
+          {/* 配信のファネル。広告費が無いのでROASは出さず、1,000人あたりの増分で見る */}
+          {selectedDetail.sentAt && (
+            <div className="border-b border-gray-100 px-5 py-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-sm font-semibold text-gray-900">ファネル</h3>
+                <span className="text-[11px] text-gray-400">
+                  配信 → クリック → 購入 → 売上。広告費が無いためROASは算出しません
+                </span>
+              </div>
+              <div className="mt-3 grid gap-2 sm:grid-cols-4">
+                <div className="rounded-md border border-gray-200 p-3">
+                  <div className="text-[11px] text-gray-500">配信</div>
+                  <div className="mt-0.5 text-lg font-semibold text-gray-900">
+                    {(selectedDetail.metrics.deliveredCount || selectedDetail.totalCount).toLocaleString('ja-JP')}人
+                  </div>
+                </div>
+                <div className="rounded-md border border-gray-200 p-3">
+                  <div className="text-[11px] text-gray-500">クリック（識別分）</div>
+                  <div className="mt-0.5 text-lg font-semibold text-gray-900">
+                    {selectedDetail.metrics.uniqueClickCount.toLocaleString('ja-JP')}人
+                  </div>
+                  <div className="text-[11px] text-gray-500">
+                    {formatPercent(selectedDetail.metrics.clickRate)}
+                  </div>
+                </div>
+                <div className="rounded-md border border-gray-200 p-3">
+                  <div className="text-[11px] text-gray-500">購入（{holdoutReport?.windowDays ?? selectedDetail.attribution?.windowDays ?? 7}日）</div>
+                  <div className="mt-0.5 text-lg font-semibold text-gray-900">
+                    {(holdoutReport?.sendBuyers ?? selectedDetail.attribution?.clickOrders ?? 0).toLocaleString('ja-JP')}件
+                  </div>
+                  <div className="text-[11px] text-gray-500">
+                    {holdoutReport ? '配信した群の購入者' : 'クリック経由（下限）'}
+                  </div>
+                </div>
+                <div className="rounded-md border border-gray-200 p-3">
+                  <div className="text-[11px] text-gray-500">売上</div>
+                  <div className="mt-0.5 text-lg font-semibold text-gray-900">
+                    ¥{(holdoutReport?.incrementalRevenue ?? selectedDetail.attribution?.clickRevenue ?? 0).toLocaleString('ja-JP')}
+                  </div>
+                  <div className="text-[11px] text-gray-500">
+                    {holdoutReport ? '増分（対照群との差）' : 'クリック経由（増分ではない）'}
+                  </div>
+                </div>
+              </div>
+              {holdoutReport && holdoutReport.incrementalRevenue != null && holdoutReport.sendCount > 0 && (
+                <p className="mt-2 text-xs text-gray-600">
+                  配信1,000人あたりの増分売上:{' '}
+                  <span className="font-semibold">
+                    ¥{Math.round((holdoutReport.incrementalRevenue / holdoutReport.sendCount) * 1000).toLocaleString('ja-JP')}
+                  </span>
+                </p>
+              )}
+            </div>
+          )}
+
           {holdoutReport && selectedDetail.sentAt && (
             <div className="border-b border-gray-100 px-5 py-4">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
