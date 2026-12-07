@@ -52,6 +52,17 @@ scenarioGacha.get('/api/scenarios/:id/steps/:stepId/gacha', async (c) => {
       .bind(stepId)
       .all<{ prize_name: string; n: number }>();
 
+    const recent = await c.env.DB.prepare(
+      `SELECT d.prize_name, d.created_at, COALESCE(f.display_name, '（名前なし）') AS display_name
+       FROM scenario_gacha_draws d
+       LEFT JOIN friends f ON f.id = d.friend_id
+       WHERE d.step_id = ?
+       ORDER BY d.created_at DESC
+       LIMIT 20`,
+    )
+      .bind(stepId)
+      .all<{ prize_name: string; created_at: string; display_name: string }>();
+
     const rows = prizes.results ?? [];
     const totalDraws = (draws.results ?? []).reduce((sum, d) => sum + d.n, 0);
     const drawnByName = new Map((draws.results ?? []).map((d) => [d.prize_name, d.n]));
@@ -79,6 +90,7 @@ scenarioGacha.get('/api/scenarios/:id/steps/:stepId/gacha', async (c) => {
               : null,
         })),
         totalDraws,
+        recentDraws: recent.results ?? [],
       },
     });
   } catch (err) {
