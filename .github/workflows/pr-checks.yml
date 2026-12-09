@@ -53,6 +53,9 @@ jobs:
       - name: LINE linkage placeholder regression tests
         run: node --experimental-strip-types --test apps/worker/tests/line-link-placeholder.test.mjs
 
+      - name: Account-scoped LINE relink regression tests
+        run: node --experimental-strip-types --test apps/worker/tests/line-link-account-test.test.mjs
+
       - name: Shopify authenticated LINE link tests
         run: node --experimental-strip-types --test apps/worker/tests/shopify-link-start.test.ts
 
