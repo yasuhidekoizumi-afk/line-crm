@@ -51,6 +51,7 @@ export async function linkShopifyAndReward(
 
   // 他の友だちが既にこのShopify顧客と紐付いていないかチェック
   const existing = await getLoyaltyPointByShopifyCustomerId(env.DB, shopifyCustomerId);
+  const wasAlreadyLinkedToSelf = existing?.friend_id === friend.id;
   if (existing && existing.friend_id !== friend.id) {
     // Pay Forward は UUID の friend_id と shopify:<customerId> を使う。
     // ID のプレフィックスだけでは未連携の顧客を別 LINE と誤判定する。
@@ -315,6 +316,12 @@ export async function linkShopifyAndReward(
     console.error('link-shopify LINE notification error (non-blocking):', err);
   }
 
+  // 本人限定の再連携確認。対象は管理設定のfriend_idと、認証済みfriend.idが
+  // 一致する場合のみ。認証・実際の紐付け・特典の二重付与防止は通常処理を通す。
+  // 空または未設定なら全員従来どおり。確認終了後は設定を空に戻す。
+  const completionTestFriendId = await getLoyaltySetting(env.DB, 'line_link_completion_test_friend_id').catch(() => null);
+  const isCompletionTest = !!completionTestFriendId && completionTestFriendId === friend.id;
+
   return {
     ok: true,
     data: {
@@ -326,7 +333,7 @@ export async function linkShopifyAndReward(
       couponExpiresAt,
       // alreadyLinked が true で特典なし（bonusAwarded===0 かつ couponCode なし）のとき
       // クライアント側で「既に連携済み」表示にする。
-      alreadyLinked: alreadyLinkedSelf || alreadyLinkedViaSocialPlus,
+      alreadyLinked: isCompletionTest ? wasAlreadyLinkedToSelf : (alreadyLinkedSelf || alreadyLinkedViaSocialPlus),
       alreadyLinkedSource: alreadyLinkedViaSocialPlus ? 'crm_plus' : (alreadyLinkedSelf ? 'self' : null),
     },
   };
