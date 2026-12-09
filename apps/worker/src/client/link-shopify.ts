@@ -78,23 +78,17 @@ function showSuccess(data: {
   couponCode?: string | null;
   couponExpiresAt?: string | null;
   alreadyLinked?: boolean;
+  linkRewardPreviouslyReceived?: boolean;
   alreadyLinkedSource?: 'crm_plus' | 'self' | null;
 }): void {
-  const { bonusAwarded, backfilledOrders, backfilledPoints, couponCode, couponExpiresAt, alreadyLinked, alreadyLinkedSource } = data;
+  const { bonusAwarded, backfilledOrders, backfilledPoints, couponCode, couponExpiresAt, alreadyLinked, linkRewardPreviouslyReceived, alreadyLinkedSource } = data;
   const totalPoints = bonusAwarded + backfilledPoints;
   const gotReward = bonusAwarded > 0 || !!couponCode;
   const lines: string[] = [];
 
-  // ① 既連携で新規特典が付かなかった場合は「すでに連携済み」を明示
-  //    （CRM Plus 経由 / 自社版での過去連携の両方が該当）
+  // 現在の連携状態と、特典を再付与しない理由は分けて表示する。
   if (alreadyLinked && !gotReward) {
-    const source = alreadyLinkedSource === 'crm_plus'
-      ? '以前ご利用いただいたLINE連携サービス'
-      : '当店のポイントシステム';
-    lines.push(
-      `<strong>すでに連携済みのアカウントです</strong>`,
-      `${source}で<br>LINE連携特典は過去に受け取り済みです。`,
-    );
+    lines.push('<strong>すでに連携済みのアカウントです</strong>');
   } else if (couponCode) {
     // 送料無料クーポン（link_reward_type='free_shipping'）
     const expDisp = couponExpiresAt
@@ -110,6 +104,12 @@ function showSuccess(data: {
     lines.push(`🎁 LINE連携ボーナス <strong>+${bonusAwarded}pt</strong>`);
   } else {
     lines.push('連携が完了しました！');
+  }
+  if (linkRewardPreviouslyReceived && !gotReward) {
+    const rewardMessage = alreadyLinkedSource === 'crm_plus'
+      ? '以前のLINE連携サービスで連携済みのため、初回連携特典の対象外です。'
+      : 'LINE連携特典は受け取り済みのため、再付与はありません。';
+    lines.push(rewardMessage);
   }
   if (backfilledOrders > 0) {
     lines.push(`🛍 過去のご購入 ${backfilledOrders}件 <strong>+${backfilledPoints}pt</strong>`);
@@ -237,3 +237,4 @@ export async function initLinkShopify(): Promise<void> {
     showError('連携処理を完了できませんでした。マイページからもう一度お試しください。');
   }
 }
+

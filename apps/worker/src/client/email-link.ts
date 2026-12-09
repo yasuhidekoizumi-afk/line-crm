@@ -146,17 +146,17 @@ interface LinkData {
   couponCode?: string | null;
   couponExpiresAt?: string | null;
   alreadyLinked?: boolean;
+  linkRewardPreviouslyReceived?: boolean;
   alreadyLinkedSource?: 'crm_plus' | 'self' | null;
 }
 function showSuccess(data: LinkData): void {
-  const { bonusAwarded, backfilledOrders, backfilledPoints, couponCode, couponExpiresAt, alreadyLinked, alreadyLinkedSource } = data;
+  const { bonusAwarded, backfilledOrders, backfilledPoints, couponCode, couponExpiresAt, alreadyLinked, linkRewardPreviouslyReceived, alreadyLinkedSource } = data;
   const totalPoints = bonusAwarded + backfilledPoints;
   const gotReward = bonusAwarded > 0 || !!couponCode;
   const lines: string[] = [];
 
   if (alreadyLinked && !gotReward) {
-    const source = alreadyLinkedSource === 'crm_plus' ? '以前ご利用いただいたLINE連携サービス' : '当店のポイントシステム';
-    lines.push('<strong>すでに連携済みのアカウントです</strong>', `${source}で<br>LINE連携特典は過去に受け取り済みです。`);
+    lines.push('<strong>すでに連携済みのアカウントです</strong>');
   } else if (couponCode) {
     const expDisp = couponExpiresAt
       ? new Date(couponExpiresAt).toLocaleDateString('ja-JP', { year: 'numeric', month: 'long', day: 'numeric' })
@@ -168,6 +168,12 @@ function showSuccess(data: LinkData): void {
     lines.push(`🎁 LINE連携ボーナス <strong>+${bonusAwarded}pt</strong>`);
   } else {
     lines.push('連携が完了しました！');
+  }
+  if (linkRewardPreviouslyReceived && !gotReward) {
+    const rewardMessage = alreadyLinkedSource === 'crm_plus'
+      ? '以前のLINE連携サービスで連携済みのため、初回連携特典の対象外です。'
+      : 'LINE連携特典は受け取り済みのため、再付与はありません。';
+    lines.push(rewardMessage);
   }
   if (backfilledOrders > 0) {
     lines.push(`🛍 過去のご購入 ${backfilledOrders}件 <strong>+${backfilledPoints}pt</strong>`);
@@ -327,3 +333,4 @@ export async function initEmailLink(): Promise<void> {
     showError(err instanceof Error ? err.message : 'エラーが発生しました。');
   }
 }
+

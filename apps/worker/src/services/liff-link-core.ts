@@ -24,8 +24,10 @@ export interface LinkAndRewardData {
   /** 送料無料クーポン（link_reward_type='free_shipping' のときのみ値が入る） */
   couponCode: string | null;
   couponExpiresAt: string | null;
-  /** クライアントUIで「すでに連携済みです」を出すための判定材料 */
+  /** リクエスト開始時に、このShopify顧客と同じLINEが連携済みだったか */
   alreadyLinked: boolean;
+  /** 過去の特典受領・旧サービスでの連携履歴。現在の連携状態とは独立 */
+  linkRewardPreviouslyReceived: boolean;
   alreadyLinkedSource: 'crm_plus' | 'self' | null;
 }
 
@@ -51,6 +53,7 @@ export async function linkShopifyAndReward(
 
   // 他の友だちが既にこのShopify顧客と紐付いていないかチェック
   const existing = await getLoyaltyPointByShopifyCustomerId(env.DB, shopifyCustomerId);
+  const wasAlreadyLinkedToSelf = existing?.friend_id === friend.id;
   if (existing && existing.friend_id !== friend.id) {
     // Pay Forward は UUID の friend_id と shopify:<customerId> を使う。
     // ID のプレフィックスだけでは未連携の顧客を別 LINE と誤判定する。
@@ -155,7 +158,7 @@ export async function linkShopifyAndReward(
   let bonusAwarded = 0;
   let couponCode: string | null = null;
   let couponExpiresAt: string | null = null;
-  // UI で「すでに連携済みです」を出し分けるためのフラグ
+  // 特典を付与しない理由。解除後の再連携でも履歴は保持する。
   let alreadyLinkedSelf = false;
   let alreadyLinkedViaSocialPlus = false;
   if (bonusEnabled && (bonusPoints > 0 || rewardType === 'free_shipping')) {
@@ -324,10 +327,11 @@ export async function linkShopifyAndReward(
       backfilledPoints: backfill.totalPointsAwarded,
       couponCode,
       couponExpiresAt,
-      // alreadyLinked が true で特典なし（bonusAwarded===0 かつ couponCode なし）のとき
-      // クライアント側で「既に連携済み」表示にする。
-      alreadyLinked: alreadyLinkedSelf || alreadyLinkedViaSocialPlus,
+      // 特典の受取履歴だけで、今回成功した新規連携・再連携を「連携済み」にしない。
+      alreadyLinked: wasAlreadyLinkedToSelf,
+      linkRewardPreviouslyReceived: alreadyLinkedSelf || alreadyLinkedViaSocialPlus,
       alreadyLinkedSource: alreadyLinkedViaSocialPlus ? 'crm_plus' : (alreadyLinkedSelf ? 'self' : null),
     },
   };
 }
+

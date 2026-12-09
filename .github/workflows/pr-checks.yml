@@ -53,6 +53,9 @@ jobs:
       - name: LINE linkage placeholder regression tests
         run: node --experimental-strip-types --test apps/worker/tests/line-link-placeholder.test.mjs
 
+      - name: LINE linkage result and reward regression tests
+        run: node --experimental-strip-types --test apps/worker/tests/line-link-result.test.mjs
+
       - name: Shopify authenticated LINE link tests
         run: node --experimental-strip-types --test apps/worker/tests/shopify-link-start.test.ts
 
@@ -71,3 +74,4 @@ jobs:
           GITHUB_PAGES: 'true'
           CUSTOM_DOMAIN: 'true'
           NODE_OPTIONS: '--max-old-space-size=4096'
+
