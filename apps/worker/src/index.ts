@@ -162,6 +162,7 @@ export type Env = {
     FERMENT_HMAC_SECRET?: string;
     LINK_SHOPIFY_DISABLED?: string;
     LINK_SHOPIFY_SIGNING_SECRET?: string;
+    SHOPIFY_APP_PROXY_SECRET?: string;
     // 顧客向けAPIの本人確認モード: 'off' | 'log' | 'enforce'
     //   off     = 署名を検証しない（旧挙動・非常時のみ）
     //   log     = 署名を検証し、失敗は監査ログに残すが通過させる（段階導入）

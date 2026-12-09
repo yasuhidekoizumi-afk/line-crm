@@ -143,66 +143,19 @@ function showSuccess(data: {
   }
 }
 
-function collectDebugInfo(extra: Record<string, unknown> = {}): string {
-  const params = new URLSearchParams(window.location.search);
-  const info: Record<string, unknown> = {
-    ua: navigator.userAgent,
-    url: window.location.href,
-    shopifyCustomerId: params.get('shopifyCustomerId'),
-    page: params.get('page'),
-    time: new Date().toISOString(),
-  };
-  try { info.isInClient = liff.isInClient(); } catch (e) { info.isInClient = `err:${(e as Error).message}`; }
-  try { info.isLoggedIn = liff.isLoggedIn(); } catch (e) { info.isLoggedIn = `err:${(e as Error).message}`; }
-  try {
-    const tok = liff.getAccessToken();
-    info.hasAccessToken = !!tok;
-    info.accessTokenLen = tok ? tok.length : 0;
-  } catch (e) {
-    info.hasAccessToken = `err:${(e as Error).message}`;
-  }
-  try {
-    const id = liff.getIDToken();
-    info.hasIdToken = !!id;
-  } catch (e) {
-    info.hasIdToken = `err:${(e as Error).message}`;
-  }
-  Object.assign(info, extra);
-  return JSON.stringify(info, null, 2);
-}
-
-function showError(message: string, debugExtra: Record<string, unknown> = {}): void {
-  const debug = collectDebugInfo(debugExtra);
+function showError(message: string, support: { requestId?: string } = {}): void {
+  const requestId = support.requestId && /^[a-zA-Z0-9-]{8,80}$/.test(support.requestId)
+    ? support.requestId
+    : crypto.randomUUID();
   render(`
     <div class="card">
-      <h2>エラー</h2>
+      <h2>LINE連携を完了できませんでした</h2>
       <p class="error">${escapeHtml(message)}</p>
-      <details style="margin-top:16px;text-align:left;">
-        <summary style="cursor:pointer;font-size:12px;color:#666;">🔧 デバッグ情報（サポート用・タップして展開）</summary>
-        <pre id="debug-info" style="margin-top:8px;padding:12px;background:#f5f5f5;border-radius:6px;font-size:11px;line-height:1.5;overflow-x:auto;white-space:pre-wrap;word-break:break-all;">${escapeHtml(debug)}</pre>
-        <button id="copyDebugBtn" style="margin-top:8px;padding:8px 12px;background:#06C755;color:#fff;border:none;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;">デバッグ情報をコピー</button>
-      </details>
-      <p class="sub-message" style="margin-top:16px;">お手数ですが、ORYZAEサポートまでご連絡ください。<br>上の「デバッグ情報をコピー」を押してスクショに添えていただけると助かります。</p>
+      <p class="sub-message">問い合わせ番号：${escapeHtml(requestId)}</p>
+      <p class="sub-message">解決しない場合は、この番号と発生日時をORYZAEサポートへお知らせください。</p>
+      <a href="https://oryzae.shop/pages/mypage" class="close-btn">マイページに戻る</a>
     </div>
   `);
-  const btn = document.getElementById('copyDebugBtn');
-  if (btn) {
-    btn.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(debug);
-        btn.textContent = 'コピーしました ✓';
-      } catch {
-        const pre = document.getElementById('debug-info');
-        if (pre) {
-          const range = document.createRange();
-          range.selectNode(pre);
-          window.getSelection()?.removeAllRanges();
-          window.getSelection()?.addRange(range);
-        }
-        btn.textContent = '全選択済み → 手動コピーしてください';
-      }
-    });
-  }
 }
 
 /**
@@ -235,78 +188,52 @@ export async function initLinkShopify(): Promise<void> {
     const shopifyCustomerId = params.get('shopifyCustomerId');
     const expires = params.get('expires');
     const sig = params.get('sig');
-    if (!shopifyCustomerId) {
-      showError('Shopify顧客IDが指定されていません。Shopifyのマイページからアクセスしてください。', {
-        stage: 'missingCustomerId',
-      });
+    if (!shopifyCustomerId || !expires || !sig || !/^[1-9]\d*$/.test(shopifyCustomerId)
+      || !/^\d+$/.test(expires) || !/^[a-f0-9]{64}$/.test(sig) || Number(expires) <= Date.now() / 1000) {
+      showError('本人確認の有効期限が切れたか、連携に必要な情報がありません。マイページからもう一度「LINE連携する」を押してください。');
       return;
     }
-    // 署名(expires/sig)はサーバ側で「設定されていれば検証」のモードに切替済み。
-    // テーマがまだ署名生成を入れていない期間は sig 無しで処理を続行する。
     showLoading('LINE連携を処理しています...');
-
-    // アクセストークンを取得（LIFFチャネルのopenidスコープ非依存）
-    let accessToken = liff.getAccessToken();
+    const accessToken = liff.getAccessToken();
     if (!accessToken) {
-      // まだ一度もログインしていない状態 → login() で発行
       if (!liff.isLoggedIn()) {
         liff.login({ redirectUri: window.location.href });
         return;
       }
-      showError('LINEアクセストークンが取得できません。LINEアプリから開きなおしてください。', {
-        stage: 'missingAccessToken',
-      });
+      showError('LINEへのログインを確認できませんでした。LINEアプリから開き直してください。');
       return;
     }
-
     let res: Response;
-    let rawBody = '';
     try {
       res = await fetch('/api/liff/link-shopify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ accessToken, shopifyCustomerId, expires, sig }),
       });
-      rawBody = await res.text();
-    } catch (netErr) {
-      showError('サーバーに接続できませんでした', {
-        stage: 'fetch',
-        netError: netErr instanceof Error ? netErr.message : String(netErr),
-      });
-      return;
-    }
-
-    let json: { success: boolean; code?: 'not_friend' | 'friend_check_failed'; data?: { bonusAwarded: number; backfilledOrders: number; backfilledPoints: number; couponCode?: string | null; couponExpiresAt?: string | null; alreadyLinked?: boolean; alreadyLinkedSource?: 'crm_plus' | 'self' | null }; error?: string } | null = null;
-    try {
-      json = JSON.parse(rawBody);
     } catch {
-      showError('サーバー応答が不正です', {
-        stage: 'parseJson',
-        httpStatus: res.status,
-        rawBody: rawBody.slice(0, 500),
-      });
+      showError('サーバーに接続できませんでした。通信環境を確認して、もう一度お試しください。');
       return;
     }
-
+    const support = { requestId: res.headers.get('X-Request-Id') ?? undefined };
+    let json: { success: boolean; code?: string; data?: Parameters<typeof showSuccess>[0] };
+    try {
+      json = await res.json();
+    } catch {
+      showError('現在LINE連携をご利用いただけません。時間をおいて再度お試しください。', support);
+      return;
+    }
     if (!res.ok || !json?.success) {
       if (json?.code === 'not_friend') {
         showFriendRequired();
         return;
       }
-      showError(json?.error || `連携に失敗しました（HTTP ${res.status}）`, {
-        stage: 'serverError',
-        httpStatus: res.status,
-        serverError: json?.error,
-      });
+      showError(res.status === 401
+        ? '本人確認をやり直す必要があります。マイページからもう一度「LINE連携する」を押してください。'
+        : '現在LINE連携を完了できません。時間をおいて再度お試しください。', support);
       return;
     }
-
-    showSuccess(json.data ?? { bonusAwarded: 0, backfilledOrders: 0, backfilledPoints: 0, couponCode: null, couponExpiresAt: null, alreadyLinked: false, alreadyLinkedSource: null });
-  } catch (err) {
-    showError(err instanceof Error ? err.message : '連携処理中にエラーが発生しました。', {
-      stage: 'unhandled',
-      errorName: err instanceof Error ? err.name : typeof err,
-      errorStack: err instanceof Error ? err.stack?.split('\n').slice(0, 5).join(' | ') : undefined,
-    });
+    showSuccess(json.data ?? { bonusAwarded: 0, backfilledOrders: 0, backfilledPoints: 0 });
+  } catch {
+    showError('連携処理を完了できませんでした。マイページからもう一度お試しください。');
   }
 }
