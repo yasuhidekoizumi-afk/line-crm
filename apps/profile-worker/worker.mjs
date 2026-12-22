@@ -49,25 +49,38 @@ export async function handle(req,env,call=admin){
   if(req.method==='GET')return json({success:true,profile:publicProfile(current)});
   let v;try{const body=await req.text();if(body.length>4096)throw Error('入力が長すぎます。');v=validate(JSON.parse(body));}catch(e){return json({success:false,error:e instanceof SyntaxError?'入力形式が正しくありません。':e.message},400);}
   if(current.defaultAddress && current.defaultAddress.countryCodeV2!=='JP')return json({success:false,error:'日本以外のお届け先はサポートへお問い合わせください。'},400);
-  let profileDone=false,addressDone=false;
+  const failures={}, saved=[];
+  const mutation='mutation($input:CustomerInput!){customerUpdate(input:$input){customer{id} userErrors{field message}}}';
+  const writeProfile=async (field,input,error)=>{
+    const {customerUpdate:p}=await call(env,mutation,{input:{id,...input}});
+    if(p.userErrors.length||!p.customer)failures[field]=error;
+    else saved.push(field);
+  };
   try{
-    const changed=v.firstName!==(current.firstName||'')||v.lastName!==(current.lastName||'')||(v.phone||'')!==(current.defaultPhoneNumber?.phoneNumber||'');
-    if(changed){
-      const p=await call(env,'mutation($input:CustomerInput!){customerUpdate(input:$input){customer{id} userErrors{field message}}}',{input:{id,firstName:v.firstName,lastName:v.lastName,phone:v.phone}});
-      if(p.customerUpdate.userErrors.length||!p.customerUpdate.customer)return json({success:false,error:'名前または電話番号を保存できません。電話番号が他のアカウントに登録済みでないか確認してください。'},422);
-    }
-    profileDone=true;
+    const name={};
+    if(v.firstName!==(current.firstName||''))name.firstName=v.firstName;
+    if(v.lastName!==(current.lastName||''))name.lastName=v.lastName;
+    if(Object.keys(name).length)await writeProfile('name',name,'名前を保存できませんでした。');
+    if((v.phone||'')!==(current.defaultPhoneNumber?.phoneNumber||''))await writeProfile('phone',{phone:v.phone},'電話番号を保存できません。別のアカウントに登録済みでないかご確認ください。');
     const a=current.defaultAddress;
     const changedAddress=!a||['provinceCode','city','zip','address1','address2'].some(k=>(a[k]||'')!==v.address[k] && !(k==='zip'&&(a[k]||'').replace(/-/g,'')===v.address[k].replace(/-/g,'')));
     if(changedAddress){
-      const result=a?await call(env,'mutation($customerId:ID!,$addressId:ID!,$address:MailingAddressInput!){customerAddressUpdate(customerId:$customerId,addressId:$addressId,address:$address){address{id} userErrors{field message}}}',{customerId:id,addressId:a.id,address:v.address}):await call(env,'mutation($customerId:ID!,$address:MailingAddressInput!){customerAddressCreate(customerId:$customerId,address:$address,setAsDefault:true){address{id} userErrors{field message}}}',{customerId:id,address:{...v.address,firstName:v.firstName,lastName:v.lastName,phone:v.phone}});
+      const result=a?await call(env,'mutation($customerId:ID!,$addressId:ID!,$address:MailingAddressInput!){customerAddressUpdate(customerId:$customerId,addressId:$addressId,address:$address){address{id} userErrors{field message}}}',{customerId:id,addressId:a.id,address:v.address}):await call(env,'mutation($customerId:ID!,$address:MailingAddressInput!){customerAddressCreate(customerId:$customerId,address:$address,setAsDefault:true){address{id} userErrors{field message}}}',{customerId:id,address:{...v.address,firstName:v.firstName,lastName:v.lastName}});
       const ar=result.customerAddressUpdate||result.customerAddressCreate;
-      if(ar.userErrors.length||!ar.address)return json({success:false,partial:true,error:'名前・電話番号は保存済みですが、住所を保存できませんでした。住所を確認して再度保存してください。'},422);
+      if(ar.userErrors.length||!ar.address)failures.address='住所を保存できませんでした。入力内容をご確認ください。';
+      else saved.push('address');
     }
-    addressDone=true;
     const persisted=await read(), a2=persisted.defaultAddress;
-    if(persisted.firstName!==v.firstName||persisted.lastName!==v.lastName||(persisted.defaultPhoneNumber?.phoneNumber||'')!==(v.phone||'')||!a2||a2.countryCodeV2!=='JP'||['provinceCode','city','address1','address2'].some(k=>(a2[k]||'')!==v.address[k])||(a2.zip||'').replace(/-/g,'')!==v.address.zip.replace(/-/g,''))return json({success:false,partial:true,error:'保存結果を確認できませんでした。画面を再読み込みして登録内容を確認してください。'},502);
+    if(persisted.firstName!==v.firstName||persisted.lastName!==v.lastName)failures.name??='名前の保存結果を確認できませんでした。';
+    if((persisted.defaultPhoneNumber?.phoneNumber||'')!==(v.phone||''))failures.phone??='電話番号の保存結果を確認できませんでした。';
+    if(!a2||a2.countryCodeV2!=='JP'||['provinceCode','city','address1','address2'].some(k=>(a2[k]||'')!==v.address[k])||(a2.zip||'').replace(/-/g,'')!==v.address.zip.replace(/-/g,''))failures.address??='住所の保存結果を確認できませんでした。';
+    const confirmed=saved.filter(k=>!failures[k]);
+    if(Object.keys(failures).length){
+      const labels={name:'名前',phone:'電話番号',address:'住所'};
+      const prefix=confirmed.length?confirmed.map(k=>labels[k]).join('・')+'は保存済みです。':'';
+      return json({success:false,partial:confirmed.length>0,error:prefix+Object.values(failures).join(' '),fieldErrors:failures,saved:confirmed,profile:publicProfile(persisted)},422);
+    }
     return json({success:true,profile:publicProfile(persisted)});
-  }catch{return json({success:false,partial:profileDone||addressDone,error:'保存結果を確認できませんでした。画面を再読み込みして登録内容を確認してください。'},502);}
+  }catch{return json({success:false,partial:saved.length>0,error:'保存結果を確認できませんでした。画面を再読み込みして登録内容を確認してください。'},502);}
 }
 export default {fetch(req,env){return handle(req,env);}};
