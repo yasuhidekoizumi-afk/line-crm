@@ -1,0 +1,7 @@
+# Profile staging service
+Independent Cloudflare Worker, no D1/R2/cron and no CRM deployment. **Do not merge or deploy production during staging.**
+1. Deploy this directory as `oryzae-profile-stage` only (wrangler.toml). Configure secrets via Cloudflare: SHOPIFY_CLIENT_SECRET (the app proxy's client secret), SHOPIFY_ADMIN_TOKEN (or SHOPIFY_CLIENT_ID for client_credentials if supported), STAGING_CUSTOMER_IDS (only explicitly authorized numeric customer IDs). Never put credentials or real IDs in git.
+2. In a dedicated Shopify app, grant read_customers/write_customers and approved protected customer-data access. Register app proxy storefront path /apps/oryzae-profile-stage -> https://<staging-worker-host>/profile. Use the same app's client secret for signature verification. Do not modify an existing production app proxy.
+3. Confirm an anonymous GET/POST returns 401 and a non-allowlisted login cannot read or mutate. With the authorized customer, verify GET, modify name, actual customer phone, default Japanese address, reload and confirm Admin values, then restore. Test duplicate phone error and address validation. Existing recipient name/phone/company are intentionally unchanged, other saved addresses unaffected.
+4. Stage UI is fail-closed until configured. Country JP only; non-JP defaults remain untouched. Two separate Admin mutations are not transactional: an address error after profile save is reported explicitly. Do not use this stage configuration in production.
+5. Local tests: node --test worker.test.mjs. No production deploy workflow is included.
