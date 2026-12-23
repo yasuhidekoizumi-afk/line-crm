@@ -30,22 +30,24 @@ function publicProfile(c){return {firstName:c.firstName||'',lastName:c.lastName|
 async function admin(env,query,variables){
   let token=env.SHOPIFY_ADMIN_TOKEN;
   if(!token && env.SHOPIFY_CLIENT_ID && env.SHOPIFY_CLIENT_SECRET){
-    const t=await fetch('https://'+env.SHOPIFY_SHOP_DOMAIN+'/admin/oauth/access_token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({client_id:env.SHOPIFY_CLIENT_ID,client_secret:env.SHOPIFY_CLIENT_SECRET,grant_type:'client_credentials'})});
-    if(!t.ok)throw Error('token');token=(await t.json()).access_token;
+    const t=await fetch('https://'+env.SHOPIFY_SHOP_DOMAIN+'/admin/oauth/access_token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:env.SHOPIFY_CLIENT_ID,client_secret:env.SHOPIFY_CLIENT_SECRET,grant_type:'client_credentials'})});
+    if(!t.ok)throw Error('token_http_'+t.status);token=(await t.json()).access_token;
   }
   if(!token)throw Error('token');
   const r=await fetch('https://'+env.SHOPIFY_SHOP_DOMAIN+'/admin/api/2026-10/graphql.json',{method:'POST',headers:{'Content-Type':'application/json','X-Shopify-Access-Token':token},body:JSON.stringify({query,variables})});
-  if(!r.ok)throw Error('admin');const j=await r.json();if(j.errors?.length||!j.data)throw Error('graphql');return j.data;
+  if(!r.ok)throw Error('admin_http_'+r.status);const j=await r.json();if(j.errors?.length||!j.data){const c=j.errors?.[0]?.extensions?.code;throw Error(c==='ACCESS_DENIED'?'graphql_access_denied':'graphql');}return j.data;
 }
 export async function handle(req,env,call=admin){
   const url=new URL(req.url);
-  if(url.pathname!=='/profile')return json({success:false,error:'Not found'},404);
+  if(!['/profile','/profile/','/'].includes(url.pathname))return json({success:false,error:'Not found'},404);
   const id=await authenticate(url,env);
-  if(!id)return json({success:false,error:'本人確認ができません。'},401);
+  const check=req.method==='GET'&&url.searchParams.get('stagecheck')==='1';
+  if(!id)return json({success:false,error:'本人確認ができません。'},check?200:401);
   if(!['GET','POST'].includes(req.method))return json({success:false,error:'Method not allowed'},405);
   if(req.method==='POST'&&!(req.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json'))return json({success:false,error:'入力形式が正しくありません。'},415);
   const read=async()=>{let r=await call(env,'query($id:ID!){customer(id:$id){'+fields+'}}',{id});if(!r.customer)throw Error('customer');return r.customer;};
-  let current;try{current=await read();}catch{return json({success:false,error:'顧客情報を取得できませんでした。'},502);}
+  let current;try{current=await read();}catch(e){const m=e?.message||'';const reason=/^(token|admin)_http_[1-5][0-9]{2}$/.test(m)||['token','admin','graphql','graphql_access_denied','customer'].includes(m)?m:'unknown';return json({success:false,error:'顧客情報を取得できませんでした。',...(check?{reason}:{})},check?200:502);}
+  if(check)return json({success:true,profileRead:true});
   if(req.method==='GET')return json({success:true,profile:publicProfile(current)});
   let v;try{const body=await req.text();if(body.length>4096)throw Error('入力が長すぎます。');v=validate(JSON.parse(body));}catch(e){return json({success:false,error:e instanceof SyntaxError?'入力形式が正しくありません。':e.message},400);}
   if(current.defaultAddress && current.defaultAddress.countryCodeV2!=='JP')return json({success:false,error:'日本以外のお届け先はサポートへお問い合わせください。'},400);
