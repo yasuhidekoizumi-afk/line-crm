@@ -1,0 +1,137 @@
+        <section class="oryzae-account-subpage__section" aria-labelledby="oryzae-profile-edit-title">
+          <div class="oryzae-account-block__head oryzae-account-block__head--stack">
+            <h2 id="oryzae-profile-edit-title">基本情報</h2>
+            <p class="oryzae-profile-edit__note">名前・住所・電話番号は下の保存ボタンで更新できます。</p>
+          </div>
+
+          <div class="oryzae-profile-edit-form">
+
+            <label class="oryzae-profile-edit__field">
+              <span>メールアドレス</span>
+              <input
+                id="oryzae-profile-email"
+                type="email"
+                value="{{ customer.email | escape }}"
+                autocomplete="email"
+                inputmode="email"
+                readonly
+                aria-describedby="oryzae-profile-email-help"
+              >
+            </label>
+
+            <div class="oryzae-profile-edit__actions">
+              <a id="oryzae-profile-email-link" class="oryzae-profile-edit__submit" href="{{ routes.account_profile_url | escape }}" style="text-decoration: none;">メールアドレスを変更する</a>
+              <p id="oryzae-profile-email-help" class="oryzae-profile-edit__note">Shopifyのプロフィール画面で、変更先のメールアドレスの本人確認を行います。</p>
+            </div>
+          </div>
+
+          <form id="oryzae-profile-details-form" class="oryzae-profile-edit-form" autocomplete="on">
+            <div id="oryzae-profile-details-message" class="oryzae-profile-edit__alert" role="status" aria-live="polite" hidden></div>
+            <div class="oryzae-profile-edit__grid oryzae-profile-edit__grid--split">
+              <label class="oryzae-profile-edit__field"><span>姓</span><input name="lastName" value="{{ customer.last_name | escape }}" type="text" autocomplete="family-name" required maxlength="100"></label>
+              <label class="oryzae-profile-edit__field"><span>名</span><input name="firstName" value="{{ customer.first_name | escape }}" type="text" autocomplete="given-name" required maxlength="100"></label>
+            </div>
+            <div class="oryzae-profile-edit__grid oryzae-profile-edit__grid--split">
+              <label class="oryzae-profile-edit__field"><span>郵便番号</span><input name="zip" value="{{ profile_address.zip | escape }}" type="text" autocomplete="postal-code" inputmode="numeric" required maxlength="20"></label>
+              <label class="oryzae-profile-edit__field"><span>電話番号</span><input name="phone" value="{{ customer.phone | escape }}" type="tel" autocomplete="tel" inputmode="tel" maxlength="40"></label>
+            </div>
+            <p class="oryzae-profile-edit__note">電話番号はお客様ご本人の登録番号です。お届け先の受取人情報は変更されません。</p>
+            <label class="oryzae-profile-edit__field"><span>都道府県</span><select name="provinceCode" autocomplete="address-level1" required><option value="">都道府県を選択</option>
+            <option value="JP-01" {% if profile_address.province_code == 'JP-01' %}selected{% endif %}>北海道</option>
+<option value="JP-02" {% if profile_address.province_code == 'JP-02' %}selected{% endif %}>青森県</option>
+<option value="JP-03" {% if profile_address.province_code == 'JP-03' %}selected{% endif %}>岩手県</option>
+<option value="JP-04" {% if profile_address.province_code == 'JP-04' %}selected{% endif %}>宮城県</option>
+<option value="JP-05" {% if profile_address.province_code == 'JP-05' %}selected{% endif %}>秋田県</option>
+<option value="JP-06" {% if profile_address.province_code == 'JP-06' %}selected{% endif %}>山形県</option>
+<option value="JP-07" {% if profile_address.province_code == 'JP-07' %}selected{% endif %}>福島県</option>
+<option value="JP-08" {% if profile_address.province_code == 'JP-08' %}selected{% endif %}>茨城県</option>
+<option value="JP-09" {% if profile_address.province_code == 'JP-09' %}selected{% endif %}>栃木県</option>
+<option value="JP-10" {% if profile_address.province_code == 'JP-10' %}selected{% endif %}>群馬県</option>
+<option value="JP-11" {% if profile_address.province_code == 'JP-11' %}selected{% endif %}>埼玉県</option>
+<option value="JP-12" {% if profile_address.province_code == 'JP-12' %}selected{% endif %}>千葉県</option>
+<option value="JP-13" {% if profile_address.province_code == 'JP-13' %}selected{% endif %}>東京都</option>
+<option value="JP-14" {% if profile_address.province_code == 'JP-14' %}selected{% endif %}>神奈川県</option>
+<option value="JP-15" {% if profile_address.province_code == 'JP-15' %}selected{% endif %}>新潟県</option>
+<option value="JP-16" {% if profile_address.province_code == 'JP-16' %}selected{% endif %}>富山県</option>
+<option value="JP-17" {% if profile_address.province_code == 'JP-17' %}selected{% endif %}>石川県</option>
+<option value="JP-18" {% if profile_address.province_code == 'JP-18' %}selected{% endif %}>福井県</option>
+<option value="JP-19" {% if profile_address.province_code == 'JP-19' %}selected{% endif %}>山梨県</option>
+<option value="JP-20" {% if profile_address.province_code == 'JP-20' %}selected{% endif %}>長野県</option>
+<option value="JP-21" {% if profile_address.province_code == 'JP-21' %}selected{% endif %}>岐阜県</option>
+<option value="JP-22" {% if profile_address.province_code == 'JP-22' %}selected{% endif %}>静岡県</option>
+<option value="JP-23" {% if profile_address.province_code == 'JP-23' %}selected{% endif %}>愛知県</option>
+<option value="JP-24" {% if profile_address.province_code == 'JP-24' %}selected{% endif %}>三重県</option>
+<option value="JP-25" {% if profile_address.province_code == 'JP-25' %}selected{% endif %}>滋賀県</option>
+<option value="JP-26" {% if profile_address.province_code == 'JP-26' %}selected{% endif %}>京都府</option>
+<option value="JP-27" {% if profile_address.province_code == 'JP-27' %}selected{% endif %}>大阪府</option>
+<option value="JP-28" {% if profile_address.province_code == 'JP-28' %}selected{% endif %}>兵庫県</option>
+<option value="JP-29" {% if profile_address.province_code == 'JP-29' %}selected{% endif %}>奈良県</option>
+<option value="JP-30" {% if profile_address.province_code == 'JP-30' %}selected{% endif %}>和歌山県</option>
+<option value="JP-31" {% if profile_address.province_code == 'JP-31' %}selected{% endif %}>鳥取県</option>
+<option value="JP-32" {% if profile_address.province_code == 'JP-32' %}selected{% endif %}>島根県</option>
+<option value="JP-33" {% if profile_address.province_code == 'JP-33' %}selected{% endif %}>岡山県</option>
+<option value="JP-34" {% if profile_address.province_code == 'JP-34' %}selected{% endif %}>広島県</option>
+<option value="JP-35" {% if profile_address.province_code == 'JP-35' %}selected{% endif %}>山口県</option>
+<option value="JP-36" {% if profile_address.province_code == 'JP-36' %}selected{% endif %}>徳島県</option>
+<option value="JP-37" {% if profile_address.province_code == 'JP-37' %}selected{% endif %}>香川県</option>
+<option value="JP-38" {% if profile_address.province_code == 'JP-38' %}selected{% endif %}>愛媛県</option>
+<option value="JP-39" {% if profile_address.province_code == 'JP-39' %}selected{% endif %}>高知県</option>
+<option value="JP-40" {% if profile_address.province_code == 'JP-40' %}selected{% endif %}>福岡県</option>
+<option value="JP-41" {% if profile_address.province_code == 'JP-41' %}selected{% endif %}>佐賀県</option>
+<option value="JP-42" {% if profile_address.province_code == 'JP-42' %}selected{% endif %}>長崎県</option>
+<option value="JP-43" {% if profile_address.province_code == 'JP-43' %}selected{% endif %}>熊本県</option>
+<option value="JP-44" {% if profile_address.province_code == 'JP-44' %}selected{% endif %}>大分県</option>
+<option value="JP-45" {% if profile_address.province_code == 'JP-45' %}selected{% endif %}>宮崎県</option>
+<option value="JP-46" {% if profile_address.province_code == 'JP-46' %}selected{% endif %}>鹿児島県</option>
+<option value="JP-47" {% if profile_address.province_code == 'JP-47' %}selected{% endif %}>沖縄県</option>
+            </select></label>
+            <label class="oryzae-profile-edit__field"><span>市区町村</span><input name="city" value="{{ profile_address.city | escape }}" type="text" autocomplete="address-level2" required maxlength="100"></label>
+            <label class="oryzae-profile-edit__field"><span>住所</span><input name="address1" value="{{ profile_address.address1 | escape }}" type="text" autocomplete="address-line1" required maxlength="200"></label>
+            <label class="oryzae-profile-edit__field"><span>建物名・部屋番号</span><input name="address2" value="{{ profile_address.address2 | escape }}" type="text" autocomplete="address-line2" maxlength="200"></label>
+            <button id="oryzae-profile-details-submit" class="oryzae-profile-edit__submit" type="submit" disabled>保存する</button>
+          </form>
+          <script>
+            (function(){
+              var form = document.getElementById('oryzae-profile-details-form');
+              if (!form || new URLSearchParams(location.search).get('view') !== 'profile') return;
+              var button = document.getElementById('oryzae-profile-details-submit');
+              var message = document.getElementById('oryzae-profile-details-message');
+              var endpoint = '/apps/oryzae-profile-stage';
+              var editToken = '';
+              function status(text, error) {
+                message.textContent = text;
+                message.hidden = !text;
+                message.classList.toggle('oryzae-profile-edit__alert--error', !!error);
+                message.classList.toggle('oryzae-profile-edit__alert--success', !error && !!text);
+              }
+              function populate(p) {
+                if (!p) throw new Error('プロフィールを取得できませんでした。');
+                var a = p.address || {};
+                ['firstName','lastName','phone'].forEach(function(k){form.elements[k].value=p[k] || '';});
+                ['zip','provinceCode','city','address1','address2'].forEach(function(k){form.elements[k].value=a[k] || '';});
+                if (p.address && a.countryCodeV2 !== 'JP') { status('日本以外のお届け先はサポートへお問い合わせください。', true); return false; }
+                return true;
+              }
+              async function request(options) {
+                var r = await fetch(endpoint, Object.assign({credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}},options || {}));
+                if (!(r.headers.get('content-type') || '').includes('application/json')) throw new Error('お客様情報の保存機能を利用できません。');
+                var b = await r.json();
+                if (!r.ok || !b.success) throw new Error(b.error || '保存できませんでした。再読み込みしてください。');
+                return b;
+              }
+              request().then(function(b){editToken=b.editToken || '';button.disabled=!populate(b.profile) || !editToken;if(!editToken)status('保存機能は準備中です。時間をおいて再度お試しください。',true);}).catch(function(){status('お客様情報を取得できませんでした。再読み込みしてお試しください。', true);});
+              form.addEventListener('submit', async function(e){
+                e.preventDefault();
+                if (button.disabled) return;
+                button.disabled=true; status('',false);
+                try {
+                  var b=await request({method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(Object.assign(Object.fromEntries(new FormData(form)),{editToken:editToken}))});
+                  if (populate(b.profile)) status('お客様情報を更新しました。',false);
+                } catch(err) {status(err.message || '保存できませんでした。',true);}
+                finally{button.disabled=false;}
+              });
+            })();
+          </script>
+        </section>
+
+
