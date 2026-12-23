@@ -1,0 +1,17 @@
+import {readFileSync,writeFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+const [input,output]=process.argv.slice(2);
+if(!input||!output||input===output)throw Error('Usage: node apply-theme-profile.mjs original.liquid candidate.liquid');
+const source=readFileSync(input,'utf8');
+const section=readFileSync(fileURLToPath(new URL('./profile-edit.liquid',import.meta.url)),'utf8').trimEnd()+'\n\n';
+const start='        <section class="oryzae-account-subpage__section" aria-labelledby="oryzae-profile-edit-title">';
+const end='        <section class="oryzae-account-subpage__section" aria-labelledby="oryzae-profile-birthday-title">';
+if(source.split(start).length!==2||source.split(end).length!==2||source.indexOf(start)>=source.indexOf(end))throw Error('Unexpected profile section layout');
+const tail=source.slice(source.indexOf(end));
+const fields=/^      var profileEmail(Input|Submit|Message)El = .*\n/gm;
+const functionDef=/^      function setProfileEmailMessage[\s\S]*?^      }\n/gm;
+const handler=/^      if \(profileEmailSubmitEl && profileEmailInputEl\) \{[\s\S]*?^      }\n/gm;
+if([...tail.matchAll(fields)].length!==3||[...tail.matchAll(functionDef)].length!==1||[...tail.matchAll(handler)].length!==1)throw Error('Unexpected email handler layout');
+const updated=source.slice(0,source.indexOf(start))+section+tail.replace(fields,'').replace(functionDef,'').replace(handler,'');
+if(updated.includes('/profile-email')||!updated.includes('editToken:editToken')||!updated.includes('/profile-birthday'))throw Error('Unexpected output');
+writeFileSync(output,updated);
