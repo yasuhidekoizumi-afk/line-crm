@@ -8,7 +8,7 @@ registerHooks({ resolve(specifier, context, nextResolve) {
   }
   return nextResolve(specifier, context);
 }});
-const { authorizeConfigRoute, requireChatScope, requireScopedAccess } = await import('../src/middleware/account-access.ts');
+const { authorizeConfigRoute, requireChatScope, requireScopedAccess, SCOPED_CHAT_LIST_CONDITION } = await import('../src/middleware/account-access.ts');
 
 function fixture() {
   const sql = new DatabaseSync(':memory:');
@@ -21,13 +21,14 @@ function fixture() {
     INSERT INTO scenarios VALUES ('sa','a'),('sb','b'),('old',NULL);
     INSERT INTO scenario_steps VALUES ('step-a','sa'),('step-b','sb');
     INSERT INTO friends VALUES ('fa','a'),('fb','b'),('old-f',NULL);
-    INSERT INTO chats VALUES ('ca','fa','a','line'),('cb','fb','b','line'),('bad','fb','a','line'),('email','old-f',NULL,'email_jp');`);
+    INSERT INTO chats VALUES ('ca','fa','a','line'),('cb','fb','b','line'),('bad','fb','a','line'),('email','old-f',NULL,'email_jp'),('email-a','fa','a','email_jp'),('mismatch','fa','b','line');`);
   const db = { prepare(query) { return { bind(...values) { return { async first() { return sql.prepare(query).get(...values) ?? null; } }; } }; } };
   function ctx(id, role, method='GET', params={}, query={}, body={}) {
     return { env: { DB: db }, get: () => ({ id, role }),
       req:{ method, param:key=>params[key], query:key=>query[key], async json(){ return body; } },
       json: (data,status)=>({data,status}) };
   }
+  ctx.listScoped = account => sql.prepare(`SELECT id FROM (SELECT c.id,c.line_account_id AS chat_account_id,c.channel,f.line_account_id FROM chats c JOIN friends f ON f.id=c.friend_id) x WHERE x.line_account_id=? AND ${SCOPED_CHAT_LIST_CONDITION}`).all(account).map(row=>row.id);
   return ctx;
 }
 test('アカウント未指定の一般スタッフ・別アカウント・operatorの設定変更を拒否', async ()=>{
@@ -53,4 +54,10 @@ test('チャットは顧客の所属を検査し、矛盾した会話を停止�
   assert.equal((await requireChatScope(c('operator','staff'),'cb')).status,403);
   assert.equal((await requireChatScope(c('owner','owner'),'bad')).status,409);
   assert.equal((await requireChatScope(c('operator','staff'),'email')).status,403);
+});
+
+test('チャット一覧も別アカウント・メールの会話を除外する', ()=>{
+  const c=fixture();
+  assert.deepEqual(c.listScoped('a'),['ca']);
+  assert.deepEqual(c.listScoped('b'),['cb']);
 });
