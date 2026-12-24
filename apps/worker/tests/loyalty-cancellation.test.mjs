@@ -39,7 +39,7 @@ test('残高不足は保留し、後から入ったポイントを自動で消�
   assert.equal((await reverseCancelledOrderPoints(db,'order')).status,'requires_review');
   assert.equal(member().balance,20);
   assert.equal(sql.prepare('SELECT COUNT(*) n FROM loyalty_cancellation_reviews').get().n,1);
-  sql.exec('UPDATE loyalty_points SET balance=100');
+  sql.exec("UPDATE loyalty_points SET balance=100 WHERE friend_id='f'");
   assert.equal((await reverseCancelledOrderPoints(db,'order')).status,'requires_review');
   assert.equal(member().balance,100);
 });
