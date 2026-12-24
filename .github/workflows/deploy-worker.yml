@@ -2,16 +2,12 @@ name: Deploy Worker
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'apps/worker/**'
-      - 'packages/db/**'
-      - 'packages/shared/**'
-      - 'packages/line-sdk/**'
-      - '.github/workflows/deploy-worker.yml'
+    inputs:
+      approved_sha:
+        description: 'Exact verified main commit SHA'
+        required: true
+        type: string
 
-# 同じ本番Workerへのデプロイが重なった場合、古い実行を先に完了させてから進める。
 concurrency:
   group: deploy-production-worker
   cancel-in-progress: false
@@ -21,64 +17,60 @@ permissions:
 
 jobs:
   deploy:
-    # 本番WorkerはGitHubのmainからだけデプロイする。
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify production source
+      - name: Verify explicitly approved production source
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
         run: |
           test "$GITHUB_REF" = "refs/heads/main"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$APPROVED_SHA" = "$GITHUB_SHA"
 
       - uses: pnpm/action-setup@v4
         with:
           version: 9.15.4
-
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
 
-      - name: Debug info
-        run: |
-          node --version
-          pnpm --version
-          which node
-
       - run: pnpm install --frozen-lockfile
-
       - run: pnpm --filter @line-crm/shared --filter @line-crm/line-sdk --filter @line-crm/db build
 
-      - name: Worker build with log capture
-        run: |
-          pnpm --filter worker build 2>&1 | tee /tmp/worker-build-log.txt
+      - name: Install private production configuration
+        env:
+          CRM_PRODUCTION_CONFIG_JSON: ${{ secrets.CRM_PRODUCTION_CONFIG_JSON }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node apps/worker/scripts/prepare-production-config.mjs
+
+      - name: Build Worker (private configuration must not be printed)
         env:
           VITE_LIFF_ID: ${{ vars.VITE_LIFF_ID }}
           VITE_BOT_BASIC_ID: ${{ vars.VITE_BOT_BASIC_ID }}
           VITE_CALENDAR_CONNECTION_ID: ${{ vars.VITE_CALENDAR_CONNECTION_ID }}
-
-      - run: |
-          echo "=== BUILD LOG ==="
-          cat /tmp/worker-build-log.txt
-          echo "=== END BUILD LOG ==="
-          if grep -i 'error' /tmp/worker-build-log.txt; then
-            echo "FOUND ERRORS:"
-            grep -i 'error' /tmp/worker-build-log.txt
+        run: |
+          if ! pnpm --filter worker build > "$RUNNER_TEMP/crm-worker-build.log" 2>&1; then
+            echo "Production Worker build failed; configuration details are not published."
             exit 1
           fi
 
-      - uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: apps/worker
-          # wrangler.tomlの既定名はローカル安全用。本番名はmainのCIだけが指定する。
-          command: >-
-            deploy
-            --name oryzae-line-crm
-            --message "GitHub main ${{ github.sha }}"
-            --triggers "* * * * *"
-            --triggers "0 * * * *"
-            --triggers "0 0 * * *"
+      - name: Verify built production target
+        run: node apps/worker/scripts/verify-worker-target.mjs production
+
+      - name: Deploy the verified Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        working-directory: apps/worker
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN"
+          if ! pnpm exec wrangler deploy --message "GitHub main $GITHUB_SHA" --triggers "* * * * *" --triggers "0 * * * *" --triggers "0 0 * * *" > "$RUNNER_TEMP/crm-worker-deploy.log" 2>&1; then
+            echo "Production deployment failed; configuration details are not published."
+            exit 1
+          fi
+          echo "Production Worker deployed for approved commit $GITHUB_SHA"

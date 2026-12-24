@@ -1,13 +1,12 @@
 name: Deploy Admin UI to GitHub Pages
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'apps/web/**'
-      - 'packages/shared/**'
-      - '.github/workflows/deploy-admin.yml'
   workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: 'Exact verified main SHA; matching Worker must be verified first'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -16,60 +15,56 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verify explicitly approved production source
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+        run: |
+          test "$GITHUB_REF" = "refs/heads/main"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$APPROVED_SHA" = "$GITHUB_SHA"
+
       - uses: pnpm/action-setup@v4
         with:
           version: 9.15.4
-
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: 'pnpm'
-
-      - name: Debug info
-        run: |
-          node --version
-          pnpm --version
-          which node
-          ls -la /home/runner/work/line-crm/line-crm
-
-      - name: 依存関係インストール
-        run: pnpm install --frozen-lockfile
-
-      - name: shared パッケージビルド
-        run: pnpm --filter @line-crm/shared build
-
-      - name: 管理画面ビルド
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @line-crm/shared build
+      - name: Build Admin UI
         working-directory: apps/web
         env:
-          NEXT_PUBLIC_API_URL: 'https://oryzae-line-crm.oryzae.workers.dev'
+          NEXT_PUBLIC_API_URL: ${{ secrets.CRM_ADMIN_API_URL }}
           NEXT_PUBLIC_LIFF_ID: ${{ secrets.NEXT_PUBLIC_LIFF_ID }}
           GITHUB_PAGES: 'true'
           CUSTOM_DOMAIN: 'true'
           NODE_OPTIONS: '--max-old-space-size=4096'
         run: |
-          pnpm build 2>&1 | tee /tmp/build-log.txt
-          echo "=== BUILD LOG ==="
-          cat /tmp/build-log.txt
-          echo "=== END BUILD LOG ==="
-
-      - run: |
-          if ! [ -d apps/web/out ]; then
-            echo "BUILD FAILED - no output directory"
+          test -n "$NEXT_PUBLIC_API_URL"
+          test -n "$NEXT_PUBLIC_LIFF_ID"
+          if ! pnpm build > "$RUNNER_TEMP/crm-admin-build.log" 2>&1; then
+            echo "Production Admin UI build failed."
             exit 1
           fi
+          test -d out
 
-      - name: GitHub Pages 設定
+      - name: Configure approved custom domain
+        env:
+          CRM_ADMIN_DOMAIN: ${{ secrets.CRM_ADMIN_DOMAIN }}
         run: |
+          test -n "$CRM_ADMIN_DOMAIN"
           touch apps/web/out/.nojekyll
-          echo 'line.oryzae.shop' > apps/web/out/CNAME
+          printf '%s\n' "$CRM_ADMIN_DOMAIN" > apps/web/out/CNAME
 
       - uses: actions/upload-pages-artifact@v3
         with:
