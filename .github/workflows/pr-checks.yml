@@ -59,6 +59,9 @@ jobs:
       - name: Shopify authenticated LINE link tests
         run: node --experimental-strip-types --test apps/worker/tests/shopify-link-start.test.ts
 
+      - name: Shopify identity matching regression tests
+        run: node --experimental-strip-types --test apps/worker/tests/shopify-matching-safety.test.mjs
+
       - name: Worker build
         run: pnpm --filter worker build
         env:
