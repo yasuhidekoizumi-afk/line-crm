@@ -57,6 +57,8 @@ emailFlowRoutes.get('/flows/:id', async (c) => {
 
 // 作成
 emailFlowRoutes.post('/flows', async (c) => {
+  const staff = c.get('staff');
+  if (!staff || !['owner', 'admin'].includes(staff.role)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   try {
     const body = await c.req.json<{
       name: string;
@@ -92,6 +94,8 @@ emailFlowRoutes.post('/flows', async (c) => {
 
 // 更新
 emailFlowRoutes.put('/flows/:id', async (c) => {
+  const staff = c.get('staff');
+  if (!staff || !['owner', 'admin'].includes(staff.role)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   try {
     const id = c.req.param('id');
     const existing = await getEmailFlowById(c.env.DB, id);
@@ -112,6 +116,8 @@ emailFlowRoutes.put('/flows/:id', async (c) => {
 
 // 削除
 emailFlowRoutes.delete('/flows/:id', async (c) => {
+  const staff = c.get('staff');
+  if (!staff || !['owner', 'admin'].includes(staff.role)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   try {
     const id = c.req.param('id');
     const existing = await getEmailFlowById(c.env.DB, id);
@@ -126,6 +132,8 @@ emailFlowRoutes.delete('/flows/:id', async (c) => {
 
 // ステップ追加
 emailFlowRoutes.post('/flows/:id/steps', async (c) => {
+  const staff = c.get('staff');
+  if (!staff || !['owner', 'admin'].includes(staff.role)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   try {
     const flowId = c.req.param('id');
     const flow = await getEmailFlowById(c.env.DB, flowId);
@@ -171,6 +179,8 @@ emailFlowRoutes.post('/flows/:id/steps', async (c) => {
 
 // ステップ削除
 emailFlowRoutes.delete('/flows/:id/steps/:stepId', async (c) => {
+  const staff = c.get('staff');
+  if (!staff || !['owner', 'admin'].includes(staff.role)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   try {
     await deleteEmailFlowStep(c.env.DB, c.req.param('stepId'));
     return c.json({ success: true });
@@ -181,6 +191,8 @@ emailFlowRoutes.delete('/flows/:id/steps/:stepId', async (c) => {
 
 // 顧客をフローに手動投入
 emailFlowRoutes.post('/flows/:id/enroll', async (c) => {
+  const staff = c.get('staff');
+  if (!staff || !['owner', 'admin'].includes(staff.role)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   try {
     const flowId = c.req.param('id');
     const flow = await getEmailFlowById(c.env.DB, flowId);
@@ -213,6 +225,8 @@ emailFlowRoutes.post('/flows/:id/enroll', async (c) => {
 
 // 一時停止
 emailFlowRoutes.post('/flows/:flowId/enrollments/:enrollmentId/pause', async (c) => {
+  const staff = c.get('staff');
+  if (!staff || !['owner', 'admin'].includes(staff.role)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   try {
     await updateEnrollment(c.env.DB, c.req.param('enrollmentId'), {
       status: 'paused',
@@ -226,6 +240,8 @@ emailFlowRoutes.post('/flows/:flowId/enrollments/:enrollmentId/pause', async (c)
 
 // 再開
 emailFlowRoutes.post('/flows/:flowId/enrollments/:enrollmentId/resume', async (c) => {
+  const staff = c.get('staff');
+  if (!staff || !['owner', 'admin'].includes(staff.role)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   try {
     const enrollmentId = c.req.param('enrollmentId');
     const body = await c.req.json<{ delay_hours?: number }>().catch(() => ({} as { delay_hours?: number }));

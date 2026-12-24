@@ -13,10 +13,12 @@ import {
   claimEnrollmentForDelivery,
   updateEnrollment,
   getEmailFlowSteps,
+  getEmailFlowById,
   getCustomerById,
   generateFermentId,
 } from '@line-crm/db';
 import { executeFlowStep } from './send-engine.js';
+import { areLineBroadcastsPaused } from '../services/delivery-safety.js';
 import type { FermentBindings } from './types.js';
 
 
@@ -36,14 +38,12 @@ export async function processFlowDeliveries(env: FermentBindings): Promise<void>
 
   for (const enrollment of enrollments) {
     try {
-      // 二重送信防止: 原子的claim（CAS）。失敗=別ワーカー処理中のためスキップ。
-      if (enrollment.next_send_at) {
-        const claimed = await claimEnrollmentForDelivery(env.DB, enrollment.enrollment_id, enrollment.next_send_at);
-        if (!claimed) continue;
-      }
-
+      const flow = await getEmailFlowById(env.DB, enrollment.flow_id);
+      if (!flow?.is_active) continue;
       const steps = await getEmailFlowSteps(env.DB, enrollment.flow_id);
-      const currentStep = steps.find((s) => s.step_order === enrollment.current_step);
+      const currentStep = steps.find(s => s.step_order === enrollment.current_step);
+      if (currentStep?.channel === 'line' && await areLineBroadcastsPaused(env.DB)) continue;
+      if (!enrollment.next_send_at || !await claimEnrollmentForDelivery(env.DB, enrollment.enrollment_id, enrollment.next_send_at)) continue;
 
       if (!currentStep) {
         // ステップが見つからない = フロー完了
@@ -67,7 +67,7 @@ export async function processFlowDeliveries(env: FermentBindings): Promise<void>
         continue;
       }
       // メールチャネル: email + subscribe 確認
-      if (currentStep.channel !== 'line' && (!customer.email || !customer.subscribed_email)) {
+      if (currentStep.channel !== 'line' && !customer.email) {
         await updateEnrollment(env.DB, enrollment.enrollment_id, { status: 'canceled' });
         continue;
       }
@@ -77,14 +77,16 @@ export async function processFlowDeliveries(env: FermentBindings): Promise<void>
         ? currentStep.message_type && currentStep.message_content
         : currentStep.template_id;
       if (hasContent) {
-        await executeFlowStep(
+        const delivered = await executeFlowStep(
           customer,
           currentStep.template_id ?? null,
           enrollment.flow_id,
           currentStep.step_id,
           env,
-          currentStep as { channel?: string; message_type?: string; message_content?: string; line_account_id?: string },
+          { ...currentStep, message_type: currentStep.message_type ?? undefined,
+            message_content: currentStep.message_content ?? undefined, line_account_id: flow.line_account_id ?? undefined },
         );
+        if (!delivered.ok) continue; // paused のまま。送信失敗・不明を完了扱いしない。
       }
       // 次のステップへ進める
       const nextStep = steps.find((s) => s.step_order === enrollment.current_step + 1);
@@ -95,6 +97,7 @@ export async function processFlowDeliveries(env: FermentBindings): Promise<void>
           Date.now() + nextStep.delay_hours * 60 * 60 * 1000,
         ).toISOString();
         await updateEnrollment(env.DB, enrollment.enrollment_id, {
+          status: 'active',
           current_step: nextStep.step_order,
           next_send_at: nextSendAt,
         });

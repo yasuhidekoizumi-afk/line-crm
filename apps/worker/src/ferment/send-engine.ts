@@ -205,10 +205,11 @@ export async function executeCampaign(
   const template = await getEmailTemplateById(env.DB, campaign.template_id);
   if (!template) throw new Error(`Template not found: ${campaign.template_id}`);
 
-  // 送信中ステータスに更新
-  if (campaign.status === 'scheduled' || campaign.status === 'draft') {
-    await updateEmailCampaign(env.DB, campaignId, { status: 'sending' });
-  }
+  // 同じキャンペーンの同時実行や再送を止める。進捗の自動継続は別の永続キューで実装する。
+  if (batchOffset !== 0) throw new Error('Campaign continuation is not enabled');
+  const claim = await env.DB.prepare("UPDATE email_campaigns SET status = 'sending' WHERE campaign_id = ? AND status IN ('draft','scheduled')")
+    .bind(campaignId).run();
+  if ((claim.meta?.changes ?? 0) !== 1) throw new Error('Campaign is not available for sending');
 
   const BATCH_SIZE = 40; // 1回のバッチで処理する上限（Workersサブリクエスト制限対策）
   const customers = campaign.segment_id
