@@ -32,7 +32,7 @@ try {
     CREATE TABLE friend_reminder_deliveries (friend_reminder_id TEXT, reminder_step_id TEXT);
     INSERT INTO staff_members (id,name,role,api_key,api_key_hash,is_active)
       VALUES ('synthetic-staff','Test staff','staff','revoked:synthetic-staff','${staffHash}',1);
-    INSERT INTO broadcasts VALUES ('future-broadcast','scheduled','2099-01-01T00:00:00Z');
+    INSERT INTO broadcasts VALUES ('future-broadcast','scheduled','2099-01-01T00:00:00Z'), ('overdue-broadcast','scheduled','2000-01-01T00:00:00Z');
     INSERT INTO friend_scenarios VALUES ('held-enrollment','paused');
   `);
   // Local D1 is isolated using a fresh persistence directory.
@@ -52,8 +52,8 @@ try {
     await delay(500);
   }
   assert.ok(ready, 'local Worker did not start');
-  const request = async (path, method='GET', token) => {
-    const result = await fetch(endpoint + path, { method, headers: token ? {Authorization:'Bearer ' + token} : {}, signal: AbortSignal.timeout(10000) });
+  const request = async (path, method='GET', token, body) => {
+    const result = await fetch(endpoint + path, { method, headers: { ...(token ? {Authorization:'Bearer ' + token} : {}), ...(body ? {'Content-Type':'application/json'} : {}) }, ...(body ? {body:JSON.stringify(body)} : {}), signal: AbortSignal.timeout(10000) });
     const json = await result.json();
     return { status: result.status, ...json };
   };
@@ -63,16 +63,20 @@ try {
   let status = await request(base + '/status','GET',owner);
   assert.equal(status.status, 200);
   assert.equal(status.data.paused, false);
-  assert.equal(status.data.scheduledBroadcasts, 1);
+  assert.equal(status.data.scheduledBroadcasts, 2);
   assert.equal(status.data.pausedScenarioEnrollments, 1);
+  assert.equal(status.data.dueOrInvalidBroadcasts, 1);
   assert.equal((await request(base + '/stop-broadcasts','POST',owner)).status, 200);
   status = await request(base + '/status','GET',owner);
   assert.equal(status.data.paused, true);
-  assert.equal(status.data.scheduledBroadcasts, 1, 'stop must preserve the reservation');
-  assert.equal((await request(base + '/resume-broadcasts','POST',owner)).status, 200);
+  assert.equal(status.data.scheduledBroadcasts, 2, 'stop must preserve the reservation');
+  assert.equal((await request(base + '/resume-broadcasts','POST',owner)).status, 400);
+  assert.equal((await request(base + '/status','GET',owner)).data.paused, true);
+  assert.equal((await request(base + '/resume-broadcasts','POST',staff,{acknowledgePendingDeliveries:true})).status, 403);
+  assert.equal((await request(base + '/resume-broadcasts','POST',owner,{acknowledgePendingDeliveries:true})).status, 200);
   status = await request(base + '/status','GET',owner);
   assert.equal(status.data.paused, false);
-  assert.equal(status.data.scheduledBroadcasts, 1);
+  assert.equal(status.data.scheduledBroadcasts, 2);
   console.log('Local D1 Worker safety smoke passed: authentication, role restrictions, stop/resume, reservations preserved');
 } finally {
   if (worker && worker.exitCode === null) {

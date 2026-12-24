@@ -23,8 +23,10 @@ emergency.get('/api/emergency/status', async (c) => {
     const paused = await areLineBroadcastsPaused(c.env.DB);
     const safety = await getLineDeliverySafetyStatus(c.env.DB, null);
     const scheduled = await c.env.DB
-      .prepare(`SELECT COUNT(*) AS count FROM broadcasts WHERE status = 'scheduled'`)
-      .first<{ count: number }>();
+      .prepare(`SELECT COUNT(*) AS count,
+        COALESCE(SUM(CASE WHEN scheduled_at IS NULL OR julianday(scheduled_at) IS NULL OR julianday(scheduled_at) <= julianday('now') THEN 1 ELSE 0 END), 0) AS due_or_invalid
+        FROM broadcasts WHERE status = 'scheduled'`)
+      .first<{ count: number; due_or_invalid: number }>();
     await ensureReminderDeliveryClaims(c.env.DB);
     const [pausedSteps, pendingReminders] = await Promise.all([
       c.env.DB.prepare("SELECT COUNT(*) AS count FROM friend_scenarios WHERE status = 'paused'").first<{ count: number }>(),
@@ -38,6 +40,7 @@ emergency.get('/api/emergency/status', async (c) => {
         riskLevel: safety.riskLevel,
         recentUnfollows: safety.recentUnfollows,
         scheduledBroadcasts: scheduled?.count ?? 0,
+        dueOrInvalidBroadcasts: scheduled?.due_or_invalid ?? 0,
         pausedScenarioEnrollments: pausedSteps?.count ?? 0,
         reminderDeliveriesAwaitingReview: pendingReminders?.count ?? 0,
       },
@@ -66,6 +69,10 @@ emergency.post('/api/emergency/stop-broadcasts', async (c) => {
 
 emergency.post('/api/emergency/resume-broadcasts', async (c) => {
   try {
+    const body = await c.req.json<{ acknowledgePendingDeliveries?: boolean }>().catch(() => null);
+    if (body?.acknowledgePendingDeliveries !== true) {
+      return c.json({ success: false, error: '再開前に予約・期限超過・定期配信を確認してください' }, 400);
+    }
     await setLineBroadcastsPaused(c.env.DB, false);
     return c.json({ success: true, data: { paused: false } });
   } catch (err) {

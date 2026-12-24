@@ -40,6 +40,12 @@ export default function EmergencyPage() {
       status: 'idle',
     },
     {
+      id: 'resume-broadcasts',
+      label: '予約LINE配信を再開',
+      description: '停止を解除します。期限を過ぎた予約や定期配信が直後に開始される可能性があるため、配信内容と対象を確認してから実行してください。',
+      status: 'idle',
+    },
+    {
       id: 'stop-scenarios',
       label: 'シナリオ一括停止',
       description: '全てのアクティブなシナリオ配信を無効化します',
@@ -84,6 +90,10 @@ export default function EmergencyPage() {
         if (id === 'stop-broadcasts') {
           const result = await api.emergency.stopBroadcasts()
           if (!result.success) throw new Error('停止できませんでした')
+          await refreshEmergencyStatus()
+        } else if (id === 'resume-broadcasts') {
+          const result = await api.emergency.resumeBroadcasts(true)
+          if (!result.success) throw new Error('再開できませんでした')
           await refreshEmergencyStatus()
         } else if (id === 'stop-scenarios') {
           const res = await api.scenarios.list()
@@ -178,6 +188,10 @@ export default function EmergencyPage() {
           <p className="mt-1 text-lg font-bold text-gray-900">{emergencyStatus?.scheduledBroadcasts ?? '-'}</p>
         </div>
         <div className="bg-white rounded-lg border border-gray-200 p-4">
+          <p className="text-xs text-gray-500">期限超過・日時不明の予約</p>
+          <p className="mt-1 text-lg font-bold text-gray-900">{emergencyStatus?.dueOrInvalidBroadcasts ?? '-'}</p>
+        </div>
+        <div className="bg-white rounded-lg border border-gray-200 p-4">
           <p className="text-xs text-gray-500">停止中のシナリオ登録</p>
           <p className="mt-1 text-lg font-bold text-gray-900">{emergencyStatus?.pausedScenarioEnrollments ?? '-'}</p>
         </div>
@@ -206,13 +220,13 @@ export default function EmergencyPage() {
 
             {action.status === 'confirming' ? (
               <div className="space-y-2">
-                <p className="text-xs font-medium text-red-700">本当に実行しますか？</p>
+                <p className="text-xs font-medium text-red-700">{action.id === 'resume-broadcasts' ? '予約一覧・定期配信を確認しましたか？期限超過の配信が直後に始まる可能性があります。' : '本当に実行しますか？'}</p>
                 <div className="flex gap-2">
                   <button
                     onClick={() => handleAction(action.id)}
                     className="flex-1 px-3 py-2 min-h-[44px] text-sm font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors"
                   >
-                    実行
+                    {action.id === 'resume-broadcasts' ? '確認済み・再開' : '実行'}
                   </button>
                   <button
                     onClick={() => handleCancel(action.id)}
@@ -225,7 +239,7 @@ export default function EmergencyPage() {
             ) : (
               <button
                 onClick={() => handleAction(action.id)}
-                disabled={action.status === 'executing'}
+                disabled={action.status === 'executing' || (action.id === 'resume-broadcasts' && emergencyStatus?.paused !== true)}
                 className="w-full px-3 py-2 min-h-[44px] text-sm font-medium text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg transition-colors"
               >
                 {action.status === 'executing' ? '実行中...' : action.label}
