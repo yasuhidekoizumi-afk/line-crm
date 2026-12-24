@@ -86,6 +86,6 @@ test('異なる仮登録ID・別LINE候補・別顧客候補は自動紐付け�
   sqlite.exec("UPDATE friends SET line_user_id='shopify:10' WHERE id='v'; INSERT INTO customer_links VALUES ('f2','10')");
   assert.equal(await matchShopifyOrderToFriend(db, order('o1')), null);
   assert.equal(await applyMatch(db, 'o1', 'f1', '10'), false);
-  sqlite.exec("DELETE FROM customer_links; INSERT INTO customers VALUES ('c1','10',NULL,NULL),('c2',NULL,'10',NULL)");
+  sqlite.exec("DELETE FROM customer_links WHERE shopify_customer_id='10'; INSERT INTO customers VALUES ('c1','10',NULL,NULL),('c2',NULL,'10',NULL)");
   assert.equal(await matchShopifyOrderToFriend(db, order('o1')), null);
 });
