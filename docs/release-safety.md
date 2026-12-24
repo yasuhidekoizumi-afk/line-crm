@@ -23,3 +23,7 @@ The admin release additionally requires private `CRM_ADMIN_API_URL` and `CRM_ADM
 ## Recovery
 
 Do not automatically retry any delivery whose result is uncertain. A Worker rollback does not undo D1 writes or external delivery. Before restoring a prior Worker version, stop new automated deliveries and reconcile in-flight/held records; old code may not know about newer duplicate-prevention markers. Prefer targeted repair over a D1 Time Travel restore, because restoring the entire database overwrites newer orders, point changes and delivery history. A database restore needs a separate explicit decision.
+
+## Email safety during release
+
+Do not enable marketing email until the JP Shopify consent ledger is fully synchronized (per-recipient snapshot within 24 hours) and the unsubscribe/suppression behavior and delivery queue are verified. A partial, missing, stale or failed synchronization must deny marketing delivery. This does not grant additional staff permissions or change reservations. Customer service replies are distinct from marketing mail; use only authorized operators and channels.
