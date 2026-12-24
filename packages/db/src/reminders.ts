@@ -129,12 +129,15 @@ export async function cancelFriendReminder(db: D1Database, id: string): Promise<
 }
 
 /** リマインダ配信処理用: 配信が必要な友だちリマインダを取得 */
-export async function getDueReminderDeliveries(db: D1Database, now: string): Promise<Array<FriendReminderRow & { steps: ReminderStepRow[] }>> {
+export async function getDueReminderDeliveries(db: D1Database, now: string, lineAccountId: string | null): Promise<Array<FriendReminderRow & { steps: ReminderStepRow[] }>> {
   // activeなリマインダ登録を取得
   const activeReminders = await db
     .prepare(`SELECT fr.* FROM friend_reminders fr
               INNER JOIN reminders r ON r.id = fr.reminder_id
-              WHERE fr.status = 'active' AND r.is_active = 1`)
+              INNER JOIN friends f ON f.id = fr.friend_id
+              WHERE fr.status = 'active' AND r.is_active = 1
+                AND f.line_account_id IS ? AND r.line_account_id IS ?`)
+    .bind(lineAccountId, lineAccountId)
     .all<FriendReminderRow>();
 
   const results: Array<FriendReminderRow & { steps: ReminderStepRow[] }> = [];
@@ -142,8 +145,8 @@ export async function getDueReminderDeliveries(db: D1Database, now: string): Pro
     const steps = await getReminderSteps(db, fr.reminder_id);
     // 配信済みステップを取得
     const delivered = await db
-      .prepare(`SELECT reminder_step_id FROM friend_reminder_deliveries WHERE friend_reminder_id = ?`)
-      .bind(fr.id)
+      .prepare(`SELECT reminder_step_id FROM friend_reminder_deliveries WHERE friend_reminder_id = ?\n        UNION SELECT reminder_step_id FROM friend_reminder_delivery_claims WHERE friend_reminder_id = ?`)
+      .bind(fr.id, fr.id)
       .all<{ reminder_step_id: string }>();
     const deliveredIds = new Set(delivered.results.map((d) => d.reminder_step_id));
 
@@ -159,6 +162,38 @@ export async function getDueReminderDeliveries(db: D1Database, now: string): Pro
     }
   }
   return results;
+}
+
+/** 配信の結果が不明な場合も自動再送しないための永続的なclaim。 */
+export async function ensureReminderDeliveryClaims(db: D1Database): Promise<void> {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS friend_reminder_delivery_claims (
+    friend_reminder_id TEXT NOT NULL,
+    reminder_step_id TEXT NOT NULL,
+    claimed_at TEXT NOT NULL,
+    PRIMARY KEY (friend_reminder_id, reminder_step_id)
+  )`).run();
+}
+
+export async function claimReminderStepDelivery(
+  db: D1Database,
+  friendReminderId: string,
+  reminderStepId: string,
+  lineAccountId: string | null,
+): Promise<boolean> {
+  const result = await db.prepare(
+    `INSERT OR IGNORE INTO friend_reminder_delivery_claims
+         (friend_reminder_id, reminder_step_id, claimed_at)
+       SELECT fr.id, rs.id, ? FROM friend_reminders fr
+         JOIN reminders r ON r.id = fr.reminder_id
+         JOIN reminder_steps rs ON rs.reminder_id = r.id
+         JOIN friends f ON f.id = fr.friend_id
+       WHERE fr.id = ? AND rs.id = ? AND fr.status = 'active' AND r.is_active = 1
+         AND f.is_following = 1 AND f.line_account_id IS ? AND r.line_account_id IS ?
+         AND NOT EXISTS (SELECT 1 FROM system_flags WHERE key = 'line_broadcasts_paused' AND value = '1')
+         AND NOT EXISTS (SELECT 1 FROM friend_reminder_deliveries d
+           WHERE d.friend_reminder_id = fr.id AND d.reminder_step_id = rs.id)`,
+  ).bind(jstNow(), friendReminderId, reminderStepId, lineAccountId, lineAccountId).run();
+  return (result.meta?.changes ?? 0) === 1;
 }
 
 /** 配信済みを記録 */

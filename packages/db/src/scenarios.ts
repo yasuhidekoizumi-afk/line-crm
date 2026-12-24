@@ -362,51 +362,42 @@ export async function enrollFriendInScenario(
 export async function getFriendScenariosDueForDelivery(
   db: D1Database,
   now: string,
+  lineAccountId: string | null,
 ): Promise<FriendScenario[]> {
-  // Fetch all active scenarios with a delivery time, then filter by epoch comparison
-  // to handle mixed timestamp formats (Z and +09:00) during migration
-  const result = await db
-    .prepare(
-      `SELECT * FROM friend_scenarios
-       WHERE status = 'active'
-         AND next_delivery_at IS NOT NULL`,
-    )
-    .all<FriendScenario>();
+  const result = await db.prepare(
+    `SELECT fs.* FROM friend_scenarios fs
+       JOIN scenarios s ON s.id = fs.scenario_id
+       JOIN friends f ON f.id = fs.friend_id
+       WHERE fs.status = 'active' AND fs.next_delivery_at IS NOT NULL
+         AND s.is_active = 1
+         AND f.line_account_id IS ? AND s.line_account_id IS ?`,
+  ).bind(lineAccountId, lineAccountId).all<FriendScenario>();
   const nowMs = new Date(now).getTime();
   return result.results
-    .filter((fs) => new Date(fs.next_delivery_at!).getTime() <= nowMs)
+    .filter(fs => new Date(fs.next_delivery_at!).getTime() <= nowMs)
     .sort((a, b) => new Date(a.next_delivery_at!).getTime() - new Date(b.next_delivery_at!).getTime());
 }
 
 /**
- * 送信前にfriend_scenarioを原子的にclaimする（二重送信防止）。
- *
- * Cron重複実行・Watchdog並走時に同一friend_scenarioが複数ワーカーで拾われる問題の対策。
- * next_delivery_atを条件に含めたCAS（compare-and-swap）で、
- * 「取得時刻以降に誰かが更新していない」場合のみclaim成功。
- * claim失敗＝別ワーカーが処理中とみなし、そのfriend_scenarioはスキップ。
- *
- * 成功時: next_delivery_at が oldNextDeliveryAt から lease時刻(+3分) に変わる
- * 失敗時: 0行更新
+ * 配信権を一度だけ取得する。失敗したときに時限leaseで自動再送しない。
+ * APIが受付済みか不明な障害では、paused・元の予定時刻を保持して確認に回す。
  */
 export async function claimFriendScenarioForDelivery(
   db: D1Database,
   id: string,
   oldNextDeliveryAt: string,
+  lineAccountId: string | null,
 ): Promise<boolean> {
-  // lease: 現在+3分。処理が3分以内に完了すれば通常どおり次ステップが進む。
-  // 3分超過しても advance/complete は別途走るため、lease切れは再送ではなく正常後続処理が上書きする。
-  const leaseUntil = new Date(Date.now() + 9 * 60 * 60_000 + 3 * 60_000)
-    .toISOString().slice(0, -1) + '+09:00';
-  const result = await db
-    .prepare(
-      `UPDATE friend_scenarios
-       SET next_delivery_at = ?, updated_at = ?
-       WHERE id = ? AND next_delivery_at = ? AND status = 'active'`,
-    )
-    .bind(leaseUntil, jstNow(), id, oldNextDeliveryAt)
-    .run();
-  return (result.meta?.changes ?? 0) > 0;
+  const result = await db.prepare(
+    `UPDATE friend_scenarios
+       SET status = 'paused', updated_at = ?
+       WHERE id = ? AND next_delivery_at = ? AND status = 'active'
+         AND EXISTS (SELECT 1 FROM scenarios s JOIN friends f ON f.id = friend_scenarios.friend_id
+           WHERE s.id = friend_scenarios.scenario_id AND s.is_active = 1
+             AND f.line_account_id IS ? AND s.line_account_id IS ?)
+         AND NOT EXISTS (SELECT 1 FROM system_flags WHERE key = 'line_broadcasts_paused' AND value = '1')`,
+  ).bind(jstNow(), id, oldNextDeliveryAt, lineAccountId, lineAccountId).run();
+  return (result.meta?.changes ?? 0) === 1;
 }
 
 export async function advanceFriendScenario(
@@ -420,9 +411,10 @@ export async function advanceFriendScenario(
     .prepare(
       `UPDATE friend_scenarios
        SET current_step_order = ?,
+           status = 'active',
            next_delivery_at = ?,
            updated_at = ?
-       WHERE id = ?`,
+       WHERE id = ? AND status IN ('active', 'paused')`,
     )
     .bind(nextStepOrder, nextDeliveryAt ?? null, now, id)
     .run();

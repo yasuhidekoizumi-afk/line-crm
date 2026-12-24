@@ -12,6 +12,7 @@ import type { LineClient } from '@line-crm/line-sdk';
 import type { Message } from '@line-crm/line-sdk';
 import { jitterDeliveryTime, addJitter, sleep } from './stealth.js';
 import { pickGachaPrize } from '../utils/gacha.js';
+import { areLineBroadcastsPaused } from './delivery-safety.js';
 
 /**
  * Replace template variables in message content.
@@ -72,27 +73,29 @@ function enforceDeliveryWindow(date: Date, preferredHour?: number): Date {
 export async function processStepDeliveries(
   db: D1Database,
   lineClient: LineClient,
+  lineAccountId: string | null,
   workerUrl?: string,
 ): Promise<void> {
   // Skip delivery outside 9:00-23:00 JST window
   const jstHour = new Date(Date.now() + 9 * 60 * 60_000).getUTCHours();
   if (jstHour < DEFAULT_START_HOUR || jstHour >= DEFAULT_END_HOUR) return;
 
+  if (await areLineBroadcastsPaused(db)) return;
   const now = jstNow();
-  const dueFriendScenarios = await getFriendScenariosDueForDelivery(db, now);
+  const dueFriendScenarios = await getFriendScenariosDueForDelivery(db, now, lineAccountId);
 
   for (let i = 0; i < dueFriendScenarios.length; i++) {
     const fs = dueFriendScenarios[i];
     try {
       // 二重送信防止: 原子的claim（CAS）。失敗=別ワーカー処理中のためスキップ。
-      const claimed = await claimFriendScenarioForDelivery(db, fs.id, fs.next_delivery_at!);
+      const claimed = await claimFriendScenarioForDelivery(db, fs.id, fs.next_delivery_at!, lineAccountId);
       if (!claimed) continue;
 
       // Stealth: add small random delay between deliveries to avoid burst patterns
       if (i > 0) {
         await sleep(addJitter(50, 200));
       }
-      await processSingleDelivery(db, lineClient, fs, workerUrl);
+      await processSingleDelivery(db, lineClient, fs, lineAccountId, workerUrl);
     } catch (err) {
       console.error(`Error processing friend_scenario ${fs.id}:`, err);
       // Continue with next one
@@ -111,6 +114,7 @@ async function processSingleDelivery(
     status: string;
     next_delivery_at: string | null;
   },
+  lineAccountId: string | null,
   workerUrl?: string,
 ): Promise<void> {
   // Get friend first to read preferred delivery hour from metadata
@@ -119,6 +123,7 @@ async function processSingleDelivery(
     await completeFriendScenario(db, fs.id);
     return;
   }
+  if (friend.line_account_id !== lineAccountId) throw new Error("LINE account changed; delivery held for review");
   const metadata = JSON.parse((friend as { metadata?: string }).metadata || '{}') as Record<string, unknown>;
   const preferredHour = typeof metadata.preferred_hour === 'number' ? metadata.preferred_hour : undefined;
 
@@ -205,6 +210,7 @@ async function processSingleDelivery(
       prizeTracked = tracked.content;
     }
 
+    if (await areLineBroadcastsPaused(db)) throw new Error("LINE delivery paused; review queued enrollment");
     await lineClient.pushMessage(friend.line_user_id, [buildMessage(prizeType, prizeTracked)]);
 
     await db
@@ -253,6 +259,7 @@ async function processSingleDelivery(
     trackedContent = tracked.content;
   }
   const message = buildMessage(trackedType, trackedContent);
+  if (await areLineBroadcastsPaused(db)) throw new Error("LINE delivery paused; review queued enrollment");
   await lineClient.pushMessage(friend.line_user_id, [message]);
 
   // Log outgoing message

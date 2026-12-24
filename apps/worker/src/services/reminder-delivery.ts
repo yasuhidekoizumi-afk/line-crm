@@ -9,6 +9,8 @@ import { extractFlexAltText } from '../utils/flex-alt-text.js';
 
 import {
   getDueReminderDeliveries,
+  ensureReminderDeliveryClaims,
+  claimReminderStepDelivery,
   markReminderStepDelivered,
   completeReminderIfDone,
   getFriendById,
@@ -16,13 +18,17 @@ import {
 } from '@line-crm/db';
 import type { LineClient, Message } from '@line-crm/line-sdk';
 import { addJitter, sleep } from './stealth.js';
+import { areLineBroadcastsPaused } from './delivery-safety.js';
 
 export async function processReminderDeliveries(
   db: D1Database,
   lineClient: LineClient,
+  lineAccountId: string | null,
 ): Promise<void> {
+  if (await areLineBroadcastsPaused(db)) return;
+  await ensureReminderDeliveryClaims(db);
   const now = jstNow();
-  const dueReminders = await getDueReminderDeliveries(db, now);
+  const dueReminders = await getDueReminderDeliveries(db, now, lineAccountId);
 
   for (let i = 0; i < dueReminders.length; i++) {
     const fr = dueReminders[i];
@@ -33,47 +39,29 @@ export async function processReminderDeliveries(
       }
 
       const friend = await getFriendById(db, fr.friend_id);
-      if (!friend || !friend.is_following) {
+      if (!friend || !friend.is_following || friend.line_account_id !== lineAccountId) {
         // フォロー解除済み — スキップ
         continue;
       }
 
       for (const step of fr.steps) {
-        // {{metadata}} プレースホルダーをカートFlexメッセージで置換
-        let resolvedContent = step.message_content;
-        if (resolvedContent.includes('{{metadata}}') && fr.metadata) {
-          try {
-            const cartFlex = buildCartFlexMessage(fr.metadata);
-            await lineClient.pushMessage(friend.line_user_id, [cartFlex]);
-            const logId = crypto.randomUUID();
-            await db
-              .prepare(
-                `INSERT INTO messages_log (id, friend_id, direction, message_type, content, created_at)
-                 VALUES (?, ?, 'outgoing', ?, ?, ?)`,
-              )
-              .bind(logId, friend.id, 'flex', resolvedContent, jstNow())
-              .run();
-            await markReminderStepDelivered(db, fr.id, step.id);
-            continue;
-          } catch (e) {
-            console.error('buildCartFlexMessage エラー:', e);
-          }
+        // 送信前にメッセージを構築。送信後のエラーを別メッセージで再試行しない。
+        let message: Message;
+        let messageType = step.message_type;
+        if (step.message_content.includes('{{metadata}}') && fr.metadata) {
+          message = buildCartFlexMessage(fr.metadata);
+          messageType = 'flex';
+        } else {
+          message = buildMessage(step.message_type, step.message_content);
         }
-        const message = buildMessage(step.message_type, resolvedContent);
+        if (!await claimReminderStepDelivery(db, fr.id, step.id, lineAccountId)) continue;
         await lineClient.pushMessage(friend.line_user_id, [message]);
-
-        // メッセージログに記録
-        const logId = crypto.randomUUID();
-        await db
-          .prepare(
-            `INSERT INTO messages_log (id, friend_id, direction, message_type, content, created_at)
-             VALUES (?, ?, 'outgoing', ?, ?, ?)`,
-          )
-          .bind(logId, friend.id, step.message_type, step.message_content, jstNow())
-          .run();
-
-        // 配信済みを記録
         await markReminderStepDelivered(db, fr.id, step.id);
+
+        await db.prepare(
+          `INSERT INTO messages_log (id, friend_id, direction, message_type, content, created_at)
+           VALUES (?, ?, 'outgoing', ?, ?, ?)`,
+        ).bind(crypto.randomUUID(), friend.id, messageType, step.message_content, jstNow()).run();
       }
 
       // 全ステップ配信済みかチェック

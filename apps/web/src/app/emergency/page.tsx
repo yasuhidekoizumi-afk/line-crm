@@ -17,12 +17,8 @@ interface EmergencyAction {
 
 const emergencyPrompts = [
   {
-    title: '緊急: 全配信を停止するプロンプト',
-    prompt: `LINE CRM の全配信を即時停止してください。
-1. broadcasts の status が scheduled のものを全て draft に変更
-2. scenarios の isActive を全て false に変更
-3. automations の isActive を全て false に変更
-完了後、停止した件数を報告してください。`,
+    title: '緊急: LINE予約配信を停止するプロンプト',
+    prompt: `管理者権限で緊急停止を実行し、LINEの予約配信を一時停止してください。既存予約は変更しないでください。停止状態と対象範囲を確認して報告してください。`,
   },
   {
     title: '緊急: アカウント移行プロンプト',
@@ -39,8 +35,8 @@ export default function EmergencyPage() {
   const [actions, setActions] = useState<EmergencyAction[]>([
     {
       id: 'stop-broadcasts',
-      label: '全配信停止',
-      description: 'スケジュール済みの一斉配信を全て下書きに戻します',
+      label: '予約LINE配信を一時停止',
+      description: '一斉配信・定期ステップ・リマインダの新規送信開始を停止します。予約は保持します。送信中の処理、手動チャット、メールは対象外です。',
       status: 'idle',
     },
     {
@@ -86,15 +82,16 @@ export default function EmergencyPage() {
 
       try {
         if (id === 'stop-broadcasts') {
-          await api.emergency.stopBroadcasts()
+          const result = await api.emergency.stopBroadcasts()
+          if (!result.success) throw new Error('停止できませんでした')
           await refreshEmergencyStatus()
         } else if (id === 'stop-scenarios') {
           const res = await api.scenarios.list()
-          if (res.success) {
-            const active = res.data.filter((s) => s.isActive)
-            await Promise.allSettled(
-              active.map((s) => api.scenarios.update(s.id, { isActive: false }))
-            )
+          if (!res.success) throw new Error('取得できませんでした')
+          const active = res.data.filter((s) => s.isActive)
+          const results = await Promise.allSettled(active.map((s) => api.scenarios.update(s.id, { isActive: false })))
+          if (results.some((r) => r.status === 'rejected' || (r.status === 'fulfilled' && !r.value.success))) {
+            throw new Error('一部のシナリオを停止できませんでした')
           }
         } else if (id === 'switch-account') {
           window.location.href = '/health'
@@ -159,11 +156,11 @@ export default function EmergencyPage() {
         </div>
       </div>
 
-      <div className="mb-6 grid grid-cols-1 sm:grid-cols-4 gap-3">
+      <div className="mb-6 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-white rounded-lg border border-gray-200 p-4">
           <p className="text-xs text-gray-500">配信停止</p>
           <p className={`mt-1 text-lg font-bold ${emergencyStatus?.paused ? 'text-red-600' : 'text-green-600'}`}>
-            {emergencyStatus?.paused ? '停止中' : '通常'}
+            {emergencyStatus === null ? '取得未確認' : emergencyStatus.paused ? '停止中' : '通常'}
           </p>
         </div>
         <div className="bg-white rounded-lg border border-gray-200 p-4">
@@ -179,6 +176,14 @@ export default function EmergencyPage() {
         <div className="bg-white rounded-lg border border-gray-200 p-4">
           <p className="text-xs text-gray-500">予約中の配信</p>
           <p className="mt-1 text-lg font-bold text-gray-900">{emergencyStatus?.scheduledBroadcasts ?? '-'}</p>
+        </div>
+        <div className="bg-white rounded-lg border border-gray-200 p-4">
+          <p className="text-xs text-gray-500">停止中のシナリオ登録</p>
+          <p className="mt-1 text-lg font-bold text-gray-900">{emergencyStatus?.pausedScenarioEnrollments ?? '-'}</p>
+        </div>
+        <div className="bg-white rounded-lg border border-gray-200 p-4">
+          <p className="text-xs text-gray-500">リマインダ送信確認待ち</p>
+          <p className="mt-1 text-lg font-bold text-gray-900">{emergencyStatus?.reminderDeliveriesAwaitingReview ?? '-'}</p>
         </div>
       </div>
 

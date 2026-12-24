@@ -62,6 +62,9 @@ jobs:
       - name: Shopify identity matching regression tests
         run: node --experimental-strip-types --test apps/worker/tests/shopify-matching-safety.test.mjs
 
+      - name: Account-scoped delivery regression tests
+        run: node --experimental-strip-types --test apps/worker/tests/delivery-account-safety.test.mjs
+
       - name: Worker build
         run: pnpm --filter worker build
         env:

@@ -485,17 +485,19 @@ async function buildCommonCronJobs(
   options: { includeScheduledBroadcasts?: boolean } = {},
 ): Promise<Promise<void>[]> {
   const dbAccounts = await getLineAccounts(env.DB);
-  const activeTokens = new Set<string>();
-  activeTokens.add(env.LINE_CHANNEL_ACCESS_TOKEN);
-  for (const account of dbAccounts) {
-    if (account.is_active) activeTokens.add(account.channel_access_token);
-  }
-
+  // 旧データ（アカウント未設定）は既定クライアントだけで扱う。
+  // 設定済みデータはそれぞれのアカウントIDで絞り込み、別アカウントのキューを取得しない。
   const jobs: Promise<void>[] = [];
-  for (const token of activeTokens) {
-    const lineClient = new LineClient(token);
-    jobs.push(processStepDeliveries(env.DB, lineClient, env.WORKER_URL));
-    jobs.push(processReminderDeliveries(env.DB, lineClient));
+  if (env.LINE_CHANNEL_ACCESS_TOKEN) {
+    const lineClient = new LineClient(env.LINE_CHANNEL_ACCESS_TOKEN);
+    jobs.push(processStepDeliveries(env.DB, lineClient, null, env.WORKER_URL));
+    jobs.push(processReminderDeliveries(env.DB, lineClient, null));
+  }
+  for (const account of dbAccounts) {
+    if (!account.is_active || !account.channel_access_token) continue;
+    const lineClient = new LineClient(account.channel_access_token);
+    jobs.push(processStepDeliveries(env.DB, lineClient, account.id, env.WORKER_URL));
+    jobs.push(processReminderDeliveries(env.DB, lineClient, account.id));
   }
   if (options.includeScheduledBroadcasts !== false) {
     jobs.push(processScheduledBroadcasts(env.DB, env.LINE_CHANNEL_ACCESS_TOKEN, env.WORKER_URL));

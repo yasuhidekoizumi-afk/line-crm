@@ -94,6 +94,8 @@ export interface EmergencyStatus {
   riskLevel: 'normal' | 'warning' | 'danger'
   recentUnfollows: number
   scheduledBroadcasts: number
+  pausedScenarioEnrollments?: number
+  reminderDeliveriesAwaitingReview?: number
 }
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL

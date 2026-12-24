@@ -9,6 +9,7 @@ import {
   enrollFriendInScenario,
   getScenarioSteps,
   advanceFriendScenario,
+  claimFriendScenarioForDelivery,
   completeFriendScenario,
   upsertChatOnMessage,
   getLineAccounts,
@@ -16,7 +17,7 @@ import {
   recordEgiftBlockedForFriend,
 } from '@line-crm/db';
 import { fireEvent } from '../services/event-bus.js';
-import { recordLineFollowEvent } from '../services/delivery-safety.js';
+import { recordLineFollowEvent, areLineBroadcastsPaused } from '../services/delivery-safety.js';
 import { notifyInfluencerRegistration } from '../services/influencer-slack-notify.js';
 import { buildMessage, expandVariables } from '../services/step-delivery.js';
 import { insertWebhookInbox, markWebhookProcessed, markWebhookFailed } from '../services/webhook-inbox.js';
@@ -191,8 +192,8 @@ async function handleEvent(
     // friend_add シナリオに登録（このアカウントのシナリオのみ）
     const scenarios = await getScenarios(db);
     for (const scenario of scenarios) {
-      // Only trigger scenarios belonging to this account (or unassigned for backward compat)
-      const scenarioAccountMatch = !scenario.line_account_id || !lineAccountId || scenario.line_account_id === lineAccountId;
+      // 未割当は既定アカウントだけ。指定済みの別アカウントへは配信しない。
+      const scenarioAccountMatch = scenario.line_account_id === lineAccountId;
       if (scenario.trigger_type === 'friend_add' && scenario.is_active && scenarioAccountMatch) {
         try {
           const existing = await db
@@ -205,8 +206,10 @@ async function handleEvent(
             // Immediate delivery: if the first step has delay=0, send it now via replyMessage (free)
             const steps = await getScenarioSteps(db, scenario.id);
             const firstStep = steps[0];
-            if (firstStep && firstStep.delay_minutes === 0 && friendScenario.status === 'active') {
+            if (firstStep && firstStep.delay_minutes === 0 && friendScenario.status === 'active' && friendScenario.next_delivery_at) {
               try {
+                if (await areLineBroadcastsPaused(db)) continue;
+                if (!await claimFriendScenarioForDelivery(db, friendScenario.id, friendScenario.next_delivery_at, lineAccountId)) continue;
                 const expandedContent = expandVariables(firstStep.message_content, friend as { id: string; display_name: string | null; user_id: string | null });
                 const message = buildMessage(firstStep.message_type, expandedContent);
                 await lineClient.replyMessage(event.replyToken, [message]);
