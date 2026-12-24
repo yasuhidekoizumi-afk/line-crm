@@ -1,4 +1,4 @@
-import { requireScopedAccess, requireFriendScope, requireChatScope, isGlobalAdmin, accessibleLineAccountIds } from '../middleware/account-access.js';
+import { requireScopedAccess, requireFriendScope, requireChatScope, isGlobalAdmin, accessibleLineAccountIds, SCOPED_CHAT_LIST_CONDITION } from '../middleware/account-access.js';
 import { Hono } from 'hono';
 import { extractFlexAltText } from '../utils/flex-alt-text.js';
 import { toDisplayContent } from '../utils/message-preview.js';
@@ -67,7 +67,7 @@ const UNREAD_EXPR = `(CASE WHEN c.status = 'resolved' THEN 0 ELSE (
 /** 一覧1件分の共通SELECT（外側でフィルタ・ページングを掛ける） */
 const CHAT_LIST_SELECT = `SELECT
   c.id, c.friend_id, c.operator_id, c.status, c.notes, c.last_message_at, c.created_at, c.updated_at,
-  c.channel, c.customer_email, c.ai_status, c.ai_category, c.ai_money_flag,
+  c.channel, c.line_account_id AS chat_account_id, c.customer_email, c.ai_status, c.ai_category, c.ai_money_flag,
   c.ai_intent, c.ai_intent_reason, c.ai_intent_at,
   c.assigned_staff_id, c.assigned_at, c.last_read_at,
   f.display_name, f.picture_url, f.line_user_id, f.line_account_id,
@@ -204,6 +204,7 @@ chats.get('/api/chats', async (c) => {
     // 選択中の公式LINEだけを表示する。メール問い合わせはアカウントに紐付かないため、
     // ここで混ぜるとギフティング担当者が別窓口の会話を見られてしまう。
     if (lineAccountId) { conditions.push('x.line_account_id = ?'); bindings.push(lineAccountId); }
+    if (!isGlobalAdmin(c)) conditions.push(SCOPED_CHAT_LIST_CONDITION);
     if (channel === 'email') { conditions.push("x.channel LIKE 'email_%'"); } else if (channel) { conditions.push('x.channel = ?'); bindings.push(channel); }
     if (assignedStaffId === 'me') {
       const staff = c.get('staff') as { id: string } | undefined;
