@@ -85,3 +85,7 @@ export async function requireChatScope(c: Context<Env>, chatId: string): Promise
   }
   return requireScopedAccess(c, row.line_account_id);
 }
+
+/** The list must reject the same cross-account/email chat inconsistencies as detail access. */
+export const SCOPED_CHAT_LIST_CONDITION = `(x.chat_account_id IS NULL OR x.chat_account_id = x.line_account_id)
+  AND (x.channel IS NULL OR substr(x.channel, 1, 6) <> 'email_')`;
