@@ -8,7 +8,7 @@
  *     呼び出し側が繰り返すか cron で回す。全件を一度に舐めると Worker の制限に当たる。
  */
 
-const SHOPIFY_API_VERSION = '2025-01';
+const SHOPIFY_API_VERSION = '2026-10';
 const PAGE_SIZE = 250;
 
 export interface SyncResult {
@@ -22,9 +22,8 @@ export interface SyncResult {
 
 interface ShopifyCustomerNode {
   id: string;
-  email: string | null;
-  emailMarketingConsent: { marketingState: string | null } | null;
-  ordersCount: number | string | null;
+  defaultEmailAddress: { emailAddress: string; marketingState: string } | null;
+  numberOfOrders: number | string | null;
   updatedAt: string | null;
 }
 
@@ -35,9 +34,8 @@ query SyncEmailConsent($cursor: String) {
     edges {
       node {
         id
-        email
-        emailMarketingConsent { marketingState }
-        ordersCount
+        defaultEmailAddress { emailAddress marketingState }
+        numberOfOrders
         updatedAt
       }
     }
@@ -73,13 +71,15 @@ export async function syncEmailContacts(
   db: D1Database,
   options: { shopDomain: string; token: string; maxPages?: number },
 ): Promise<SyncResult> {
-  const maxPages = Math.min(50, Math.max(1, options.maxPages ?? 5));
+  const maxPages = Math.min(50, Math.max(1, Math.floor(Number.isFinite(options.maxPages) ? options.maxPages! : 5)));
   const state = await db
     .prepare('SELECT cursor, completed FROM email_sync_state WHERE id = 1')
     .first<{ cursor: string | null; completed: number }>();
 
   let cursor = state?.cursor ?? null;
   if (state?.completed) cursor = null;
+  // While a refresh is in progress, never present stale consent as a completed snapshot.
+  await db.prepare('UPDATE email_sync_state SET completed = 0 WHERE id = 1').run();
 
   const result: SyncResult = {
     pages: 0,
@@ -111,9 +111,9 @@ export async function syncEmailContacts(
       const node = edge.node;
       return {
         id: normalizeCustomerId(node.id),
-        email: node.email ?? null,
-        state: node.emailMarketingConsent?.marketingState ?? null,
-        orders: Number(node.ordersCount ?? 0),
+        email: node.defaultEmailAddress?.emailAddress ?? null,
+        state: node.defaultEmailAddress?.marketingState ?? null,
+        orders: Number(node.numberOfOrders ?? 0),
         updatedAt: node.updatedAt ?? null,
       };
     });
