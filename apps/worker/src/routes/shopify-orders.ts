@@ -1,3 +1,4 @@
+import { isGlobalAdmin, requireFriendScope } from '../middleware/account-access.js';
 import { Hono } from 'hono';
 import { authMiddleware } from '../middleware/auth.js';
 import { persistShopifyOrder, getBackfillProgress, updateBackfillProgress, type ShopifyOrderPayload } from '../services/shopify-orders.js';
@@ -180,6 +181,7 @@ shopifyOrders.get('/api/shopify/orders/products-stats', async (c) => {
 
 // Shopify顧客を手動で紐付けるための検索。メールアドレスまたは顧客IDで候補を返す。
 shopifyOrders.get('/api/shopify/orders/customer-search', async (c) => {
+  if (!isGlobalAdmin(c)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   const query = (c.req.query('query') ?? '').trim();
   if (query.length < 2) return c.json({ success: false, error: 'メールアドレスまたはShopify顧客IDを2文字以上入力してください' }, 400);
   const like = `%${query.replace(/[%_\\]/g, '\\$&')}%`;
@@ -197,6 +199,7 @@ shopifyOrders.get('/api/shopify/orders/customer-search', async (c) => {
 
 // 運用担当者が確認したShopify顧客をLINE友だちへ明示的に紐付ける。
 shopifyOrders.post('/api/shopify/orders/customer-summary/:friendId/link', async (c) => {
+  if (!isGlobalAdmin(c)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   const friendId = c.req.param('friendId');
   const body = await c.req.json<{ shopifyCustomerId?: string }>();
   const shopifyCustomerId = body.shopifyCustomerId?.trim();
@@ -211,7 +214,11 @@ shopifyOrders.post('/api/shopify/orders/customer-summary/:friendId/link', async 
   const occupied = await c.env.DB.prepare(`SELECT line_friend_id FROM customer_links WHERE shopify_customer_id=?`).bind(shopifyCustomerId).first<{ line_friend_id: string | null }>();
   if (occupied?.line_friend_id && occupied.line_friend_id !== friendId) return c.json({ success: false, error: 'このShopify顧客は別のLINEユーザーに紐付いています' }, 409);
 
-  const existing = await c.env.DB.prepare(`SELECT id FROM customer_links WHERE line_friend_id=?`).bind(friendId).first<{ id: string }>();
+  const conflict = await c.env.DB.prepare(`SELECT 1 FROM loyalty_points WHERE (friend_id=?1 AND shopify_customer_id IS NOT NULL AND shopify_customer_id<>?2) OR (shopify_customer_id=?2 AND friend_id<>?1)
+    UNION ALL SELECT 1 FROM shopify_orders WHERE shopify_customer_id=?2 AND friend_id IS NOT NULL AND friend_id<>?1 LIMIT 1`).bind(friendId, shopifyCustomerId).first();
+  if (conflict) return c.json({ success: false, error: '既存紐付けと矛盾しています。変更は確認が必要です' }, 409);
+  const existing = await c.env.DB.prepare(`SELECT id, shopify_customer_id FROM customer_links WHERE line_friend_id=?`).bind(friendId).first<{ id: string; shopify_customer_id: string | null }>();
+  if (existing?.shopify_customer_id && existing.shopify_customer_id !== shopifyCustomerId) return c.json({ success: false, error: '既存紐付けの変更は確認が必要です' }, 409);
   if (existing) {
     await c.env.DB.prepare(`UPDATE customer_links SET shopify_customer_id=?, email=?, display_name=?, updated_at=strftime('%Y-%m-%dT%H:%M:%f','now','+9 hours') WHERE id=?`)
       .bind(shopifyCustomerId, candidate.email, friend.display_name, existing.id).run();
@@ -220,7 +227,7 @@ shopifyOrders.post('/api/shopify/orders/customer-summary/:friendId/link', async 
       .bind(crypto.randomUUID(), friendId, candidate.email, shopifyCustomerId, friend.display_name).run();
   }
   // 既存注文も明示的な紐付けとして更新し、購入履歴・売上集計で同じ関係を利用する。
-  await c.env.DB.prepare(`UPDATE shopify_orders SET friend_id=? WHERE shopify_customer_id=?`).bind(friendId, shopifyCustomerId).run();
+  await c.env.DB.prepare(`UPDATE shopify_orders SET friend_id=? WHERE shopify_customer_id=? AND friend_id IS NULL`).bind(friendId, shopifyCustomerId).run();
   return c.json({ success: true, data: { friendId, shopifyCustomerId, email: candidate.email } });
 });
 
@@ -228,22 +235,21 @@ shopifyOrders.post('/api/shopify/orders/customer-summary/:friendId/link', async 
 shopifyOrders.get('/api/shopify/orders/customer-summary/:friendId', async (c) => {
   const friendId = c.req.param('friendId');
   try {
-    const f = await c.env.DB.prepare(`SELECT metadata, user_id, display_name FROM friends WHERE id=?`).bind(friendId).first<{ metadata: string|null; user_id: string|null; display_name: string|null }>();
-    let email: string|null = null;
-    if (f?.metadata) { try { const m = JSON.parse(f.metadata); email = m.email ?? null; } catch {} }
-    if (!email && f?.user_id) { const u = await c.env.DB.prepare(`SELECT email FROM users WHERE id=?`).bind(f.user_id).first<{email:string|null}>(); if (u?.email) email = u.email; }
+    const denied = await requireFriendScope(c, friendId);
+    if (denied) return denied;
     const manualLink = await c.env.DB.prepare(`SELECT shopify_customer_id FROM customer_links WHERE line_friend_id=?`).bind(friendId).first<{shopify_customer_id:string|null}>();
     const lp = await c.env.DB.prepare(`SELECT shopify_customer_id FROM loyalty_points WHERE friend_id=?`).bind(friendId).first<{shopify_customer_id:string|null}>();
-    const scId = manualLink?.shopify_customer_id ?? lp?.shopify_customer_id ?? null;
+    const scId = manualLink?.shopify_customer_id && lp?.shopify_customer_id && manualLink.shopify_customer_id !== lp.shopify_customer_id
+      ? null : manualLink?.shopify_customer_id ?? lp?.shopify_customer_id ?? null;
 
     let where = `friend_id = ?`;
     const binds: (string|null)[] = [friendId];
-    if (scId) { where += ` OR shopify_customer_id = ?`; binds.push(scId); }
-    if (email) { where += ` OR email = ?`; binds.push(email); }
+    if (scId) { where += ` OR (friend_id IS NULL AND shopify_customer_id = ?)`; binds.push(scId); }
+    // メールの一致だけで別顧客の購入履歴を表示しない。
 
     const summary = await c.env.DB.prepare(`SELECT COUNT(*) AS total_orders, COALESCE(SUM(total_price),0) AS total_spent, MIN(processed_at) AS first_order_at, MAX(processed_at) AS last_order_at, COALESCE(SUM(CASE WHEN cancelled_at IS NULL THEN 1 ELSE 0 END),0) AS completed_orders FROM shopify_orders WHERE ${where}`).bind(...binds).first();
     const recentItems = await c.env.DB.prepare(`SELECT oi.title, oi.quantity, oi.price, o.processed_at, oi.shopify_order_id FROM shopify_order_items oi JOIN shopify_orders o ON o.shopify_order_id=oi.shopify_order_id WHERE ${where} ORDER BY o.processed_at DESC LIMIT 5`).bind(...binds).all();
-    return c.json({ success: true, data: { summary: summary ?? { total_orders: 0, total_spent: 0, first_order_at: null, last_order_at: null, completed_orders: 0 }, recent_items: recentItems.results ?? [], linked_shopify_customer_id: scId, _debug: { friendId, displayName: f?.display_name, email, scId, where } } });
+    return c.json({ success: true, data: { summary: summary ?? { total_orders: 0, total_spent: 0, first_order_at: null, last_order_at: null, completed_orders: 0 }, recent_items: recentItems.results ?? [], linked_shopify_customer_id: scId } });
   } catch (e) { return c.json({ success: false, error: String(e) }); }
 });
 

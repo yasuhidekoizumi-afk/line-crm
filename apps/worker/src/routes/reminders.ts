@@ -1,3 +1,4 @@
+import { authorizeConfigRoute, requireFriendScope } from '../middleware/account-access.js';
 import { Hono } from 'hono';
 import {
   getReminders,
@@ -21,6 +22,8 @@ const reminders = new Hono<Env>();
 
 reminders.get('/api/reminders', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'reminders');
+    if (denied) return denied;
     const lineAccountId = c.req.query('lineAccountId');
     let items: Awaited<ReturnType<typeof getReminders>>;
     if (lineAccountId) {
@@ -55,6 +58,8 @@ reminders.get('/api/reminders', async (c) => {
 
 reminders.get('/api/reminders/:id', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'reminders');
+    if (denied) return denied;
     const id = c.req.param('id');
     const [reminder, steps] = await Promise.all([
       getReminderById(c.env.DB, id),
@@ -88,6 +93,8 @@ reminders.get('/api/reminders/:id', async (c) => {
 
 reminders.post('/api/reminders', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'reminders');
+    if (denied) return denied;
     const body = await c.req.json<{ name: string; description?: string; lineAccountId?: string | null }>();
     if (!body.name) return c.json({ success: false, error: 'name is required' }, 400);
     const item = await createReminder(c.env.DB, body);
@@ -105,6 +112,8 @@ reminders.post('/api/reminders', async (c) => {
 
 reminders.put('/api/reminders/:id', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'reminders');
+    if (denied) return denied;
     const id = c.req.param('id');
     const body = await c.req.json();
     await updateReminder(c.env.DB, id, body);
@@ -119,6 +128,8 @@ reminders.put('/api/reminders/:id', async (c) => {
 
 reminders.delete('/api/reminders/:id', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'reminders');
+    if (denied) return denied;
     await deleteReminder(c.env.DB, c.req.param('id'));
     return c.json({ success: true, data: null });
   } catch (err) {
@@ -131,6 +142,8 @@ reminders.delete('/api/reminders/:id', async (c) => {
 
 reminders.post('/api/reminders/:id/steps', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'reminders');
+    if (denied) return denied;
     const reminderId = c.req.param('id');
     const body = await c.req.json<{ offsetMinutes: number; messageType: string; messageContent: string }>();
     if (body.offsetMinutes === undefined || !body.messageType || !body.messageContent) {
@@ -149,6 +162,8 @@ reminders.post('/api/reminders/:id/steps', async (c) => {
 
 reminders.delete('/api/reminders/:reminderId/steps/:stepId', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'reminders');
+    if (denied) return denied;
     await deleteReminderStep(c.env.DB, c.req.param('stepId'));
     return c.json({ success: true, data: null });
   } catch (err) {
@@ -161,6 +176,8 @@ reminders.delete('/api/reminders/:reminderId/steps/:stepId', async (c) => {
 
 reminders.post('/api/reminders/:id/enroll/:friendId', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'reminders');
+    if (denied) return denied;
     const reminderId = c.req.param('id');
     const friendId = c.req.param('friendId');
     const body = await c.req.json<{ targetDate: string; metadata?: string }>();
@@ -179,6 +196,8 @@ reminders.post('/api/reminders/:id/enroll/:friendId', async (c) => {
 reminders.get('/api/friends/:friendId/reminders', async (c) => {
   try {
     const friendId = c.req.param('friendId');
+    const denied = await requireFriendScope(c, friendId);
+    if (denied) return denied;
     const statusFilter = c.req.query('status');
     let items = await getFriendReminders(c.env.DB, friendId);
     if (statusFilter) {
@@ -204,6 +223,10 @@ reminders.get('/api/friends/:friendId/reminders', async (c) => {
 
 reminders.delete('/api/friend-reminders/:id', async (c) => {
   try {
+    const row = await c.env.DB.prepare('SELECT friend_id FROM friend_reminders WHERE id = ?').bind(c.req.param('id')).first<{ friend_id: string }>();
+    if (!row) return c.json({ success: false, error: 'Not found' }, 404);
+    const denied = await requireFriendScope(c, row.friend_id, true);
+    if (denied) return denied;
     await cancelFriendReminder(c.env.DB, c.req.param('id'));
     return c.json({ success: true, data: null });
   } catch (err) {

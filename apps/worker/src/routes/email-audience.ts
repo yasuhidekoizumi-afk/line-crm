@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { Env } from '../index.js';
 import { authMiddleware } from '../middleware/auth.js';
+import { getShopifyAdminToken } from '../utils/shopify-token.js';
 import { getEmailAudience, syncEmailContacts } from '../services/email-audience.js';
 import { getCrossChannelAudience, getEmailHoldoutReport, sendCrossChannelEmail } from '../services/cross-channel-email.js';
 
@@ -26,7 +27,9 @@ emailAudience.get('/api/email/audience', authMiddleware, async (c) => {
 
 // POST /api/email/sync-consent — Shopify から同意状態を取得（1回で全件は終わらない）
 emailAudience.post('/api/email/sync-consent', authMiddleware, async (c) => {
-  const token = c.env.SHOPIFY_ADMIN_TOKEN;
+  const staff = c.get("staff");
+  if (!staff || !["owner", "admin"].includes(staff.role)) return c.json({ success: false, error: "管理者権限が必要です" }, 403);
+  const token = await getShopifyAdminToken(c.env);
   const shopDomain = c.env.SHOPIFY_SHOP_DOMAIN;
   if (!token || !shopDomain) {
     // 未設定を「同期スキップ（成功）」にしない。設定漏れは500で止める。
@@ -66,6 +69,8 @@ emailAudience.get('/api/email/cross-channel/audience', authMiddleware, async (c)
 
 // POST /api/email/cross-channel/send — 実送信（dryRun 既定 true）
 emailAudience.post('/api/email/cross-channel/send', authMiddleware, async (c) => {
+  const staff = c.get('staff');
+  if (!staff || !['owner', 'admin'].includes(staff.role)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   const body = await c.req
     .json<{ subject?: string; html?: string; dryRun?: boolean; limit?: number; dedupeDays?: number; holdoutPct?: number }>()
     .catch(() => ({} as { subject?: string; html?: string; dryRun?: boolean; limit?: number; dedupeDays?: number; holdoutPct?: number }));

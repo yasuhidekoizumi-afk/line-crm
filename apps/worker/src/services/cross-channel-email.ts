@@ -13,6 +13,8 @@
  */
 
 import { sendEmail } from '@line-crm/email-sdk';
+import { isSuppressed } from '@line-crm/db';
+import { hasVerifiedMarketingConsent } from './marketing-consent.js';
 import { generateUnsubscribeUrl } from '../ferment/personalize.js';
 import { splitHoldout, twoProportionZ } from '../utils/broadcast-holdout.js';
 
@@ -252,7 +254,7 @@ export async function sendCrossChannelEmail(
   // 配信停止は宛先ごとに署名付きURLが要る。プレースホルダーを必須にし、
   // 無い本文は送らない（解除できない配信を作らない）。
   const hasPlaceholder = options.html.includes('{{unsubscribe_url}}');
-  if (!hasPlaceholder && !/unsubscribe/i.test(options.html)) {
+  if (!hasPlaceholder || !env.FERMENT_HMAC_SECRET) {
     throw new Error('本文に {{unsubscribe_url}} を含めてください（宛先ごとの配信停止リンク）');
   }
 
@@ -291,13 +293,19 @@ export async function sendCrossChannelEmail(
 
   for (const recipient of split.send) {
     try {
+      const customer = await db.prepare('SELECT shopify_customer_id_jp, region FROM customers WHERE customer_id = ?')
+        .bind(recipient.customerId).first<{ shopify_customer_id_jp: string | null; region: string }>();
+      if (!customer || !await hasVerifiedMarketingConsent(db, { ...customer, email: recipient.email }) || await isSuppressed(db, recipient.email)) {
+        result.failed += 1;
+        continue;
+      }
       const html = hasPlaceholder
         ? options.html.replaceAll(
             '{{unsubscribe_url}}',
             await generateUnsubscribeUrl(
               env.FERMENT_UNSUBSCRIBE_BASE_URL ?? 'https://oryzae-line-crm.oryzae.workers.dev/email/unsubscribe',
               recipient.email,
-              env.FERMENT_HMAC_SECRET ?? 'dev-secret',
+              env.FERMENT_HMAC_SECRET!,
             ),
           )
         : options.html;
@@ -308,7 +316,8 @@ export async function sendCrossChannelEmail(
         subject: options.subject,
         html,
       });
-      const resendId = (res as { id?: string }).id ?? null;
+      if (!res.ok || !res.resendId) throw new Error(res.error ?? 'Resend did not accept the message');
+      const resendId = res.resendId;
       await db
         .prepare(
           `INSERT INTO email_logs (log_id, customer_id, campaign_id, to_email, subject, body_html, resend_id, status, sent_at)

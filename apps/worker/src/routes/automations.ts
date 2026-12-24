@@ -1,3 +1,4 @@
+import { authorizeConfigRoute } from '../middleware/account-access.js';
 import { Hono } from 'hono';
 import {
   getAutomations,
@@ -15,6 +16,8 @@ const automations = new Hono<Env>();
 
 automations.get('/api/automations', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'automations');
+    if (denied) return denied;
     const lineAccountId = c.req.query('lineAccountId');
     let items;
     if (lineAccountId) {
@@ -49,6 +52,8 @@ automations.get('/api/automations', async (c) => {
 
 automations.get('/api/automations/:id', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'automations');
+    if (denied) return denied;
     const item = await getAutomationById(c.env.DB, c.req.param('id'));
     if (!item) return c.json({ success: false, error: 'Automation not found' }, 404);
 
@@ -86,6 +91,8 @@ automations.get('/api/automations/:id', async (c) => {
 
 automations.post('/api/automations', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'automations');
+    if (denied) return denied;
     const body = await c.req.json<{
       name: string;
       description?: string;
@@ -124,6 +131,8 @@ automations.post('/api/automations', async (c) => {
 
 automations.put('/api/automations/:id', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'automations');
+    if (denied) return denied;
     const id = c.req.param('id');
     const body = await c.req.json();
     await updateAutomation(c.env.DB, id, body);
@@ -149,6 +158,8 @@ automations.put('/api/automations/:id', async (c) => {
 
 automations.delete('/api/automations/:id', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'automations');
+    if (denied) return denied;
     await deleteAutomation(c.env.DB, c.req.param('id'));
     return c.json({ success: true, data: null });
   } catch (err) {
@@ -161,6 +172,8 @@ automations.delete('/api/automations/:id', async (c) => {
 
 automations.get('/api/automations/:id/logs', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'automations');
+    if (denied) return denied;
     const automationId = c.req.param('id');
     const limit = Number(c.req.query('limit') ?? '100');
     const logs = await getAutomationLogs(c.env.DB, automationId, limit);

@@ -105,7 +105,7 @@ export async function syncEmailContacts(
     }
 
     const conn = json.data?.customers;
-    if (!conn) break;
+    if (!conn) { result.errors.push("Shopify consent response missing customers"); break; }
 
     const rows = conn.edges.map((edge) => {
       const node = edge.node;
@@ -134,15 +134,24 @@ export async function syncEmailContacts(
           .bind(row.id, row.email, row.state, row.orders, row.updatedAt),
       );
       try {
-        await db.batch(statements);
-        result.upserted += rows.length;
+        for (let offset = 0; offset < statements.length; offset += 50) {
+          const chunk = statements.slice(offset, offset + 50);
+          await db.batch(chunk);
+          result.upserted += chunk.length;
+        }
       } catch (error) {
         result.errors.push(error instanceof Error ? error.message : String(error));
+        // 失敗ページを飛ばさない。upsert済みのチャンクも次回安全に再実行する。
+        break;
       }
     }
 
     result.pages += 1;
     result.fetched += rows.length;
+    if (conn.pageInfo.hasNextPage && (!conn.pageInfo.endCursor || conn.pageInfo.endCursor === cursor)) {
+      result.errors.push("Shopify consent cursor did not advance");
+      break;
+    }
     cursor = conn.pageInfo.endCursor;
 
     if (!conn.pageInfo.hasNextPage) {

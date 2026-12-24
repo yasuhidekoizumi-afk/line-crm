@@ -29,6 +29,8 @@ import {
   type EmailTemplate,
 } from '@line-crm/db';
 import { personalizeEmail } from './personalize.js';
+import { hasVerifiedMarketingConsent } from '../services/marketing-consent.js';
+import { areLineBroadcastsPaused } from '../services/delivery-safety.js';
 import { notifySlack } from './slack-notifier.js';
 import type { FermentBindings } from './types.js';
 
@@ -43,6 +45,12 @@ async function sendOneEmail(
   stepId: string | null,
   env: FermentBindings,
 ): Promise<{ ok: boolean; logId: string }> {
+  if (!env.RESEND_API_KEY || !env.FERMENT_HMAC_SECRET || !env.FERMENT_UNSUBSCRIBE_BASE_URL) {
+    throw new Error("Marketing email configuration incomplete");
+  }
+  if (!await hasVerifiedMarketingConsent(env.DB, customer) || await isSuppressed(env.DB, customer.email!)) {
+    return { ok: false, logId: "" };
+  }
   const logId = generateFermentId('log');
 
   // パーソナライズ
@@ -69,6 +77,9 @@ async function sendOneEmail(
   // List-Unsubscribe ヘッダー設定（CAN-SPAM / RFC 8058 対応）
   const unsubscribeUrl = content.html.match(/href="([^"]*unsubscribe[^"]*)"/)?.at(1);
   const headers: Record<string, string> = {};
+  if (!unsubscribeUrl || !unsubscribeUrl.startsWith(env.FERMENT_UNSUBSCRIBE_BASE_URL)) {
+    throw new Error('Verified unsubscribe URL required');
+  }
   if (unsubscribeUrl) {
     headers['List-Unsubscribe'] = `<${unsubscribeUrl}>`;
     headers['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click';
@@ -99,6 +110,11 @@ async function sendOneEmail(
     error_message: null,
   });
 
+  // パーソナライズ中の配信停止・同意撤回も送信直前に再確認する。
+  if (!await hasVerifiedMarketingConsent(env.DB, customer) || await isSuppressed(env.DB, customer.email!)) {
+    await updateEmailLog(env.DB, logId, { status: "failed", error_message: "Marketing consent not confirmed" });
+    return { ok: false, logId };
+  }
   // Resend API で送信
   const result = await sendEmail(env.RESEND_API_KEY ?? '', {
     from,
@@ -163,7 +179,8 @@ export async function executeCampaign(
       let accessToken: string;
       if (campaign.line_account_id) {
         const account = await getLineAccountById(env.DB, campaign.line_account_id);
-        accessToken = account?.channel_access_token ?? env.LINE_CHANNEL_ACCESS_TOKEN;
+        if (!account?.is_active || !account.channel_access_token) throw new Error("LINE account unavailable");
+        accessToken = account.channel_access_token;
       } else {
         accessToken = env.LINE_CHANNEL_ACCESS_TOKEN;
       }
@@ -206,7 +223,7 @@ export async function executeCampaign(
 
     // 配信停止リストチェック
     const suppressed = await isSuppressed(env.DB, customer.email);
-    if (suppressed) continue;
+    if (suppressed || !await hasVerifiedMarketingConsent(env.DB, customer)) continue;
 
     const { ok } = await sendOneEmail(customer, template, campaignId, null, null, env);
     if (ok) sent++;
@@ -269,6 +286,10 @@ export async function executeFlowStep(
   if (step?.channel === 'line') {
     if (!step.message_type || !step.message_content) return { ok: false };
     if (!customer.line_user_id) return { ok: false };
+    if (await areLineBroadcastsPaused(env.DB)) return { ok: false };
+    const recipient = await env.DB.prepare("SELECT 1 FROM friends WHERE line_user_id = ? AND line_account_id IS ? AND is_following = 1")
+      .bind(customer.line_user_id, step.line_account_id ?? null).first();
+    if (!recipient) return { ok: false };
     try {
       const { LineClient } = await import('@line-crm/line-sdk');
       const { getLineAccountById } = await import('@line-crm/db');

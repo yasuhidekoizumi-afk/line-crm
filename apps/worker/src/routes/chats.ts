@@ -1,3 +1,4 @@
+import { requireScopedAccess, requireFriendScope, requireChatScope, isGlobalAdmin, accessibleLineAccountIds } from '../middleware/account-access.js';
 import { Hono } from 'hono';
 import { extractFlexAltText } from '../utils/flex-alt-text.js';
 import { toDisplayContent } from '../utils/message-preview.js';
@@ -22,6 +23,7 @@ chats.get('/api/operators', async (c) => {
 
 chats.post('/api/operators', async (c) => {
   try {
+    if (!isGlobalAdmin(c)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
     const body = await c.req.json<{ name: string; email: string; role?: string }>();
     if (!body.name || !body.email) return c.json({ success: false, error: 'name and email are required' }, 400);
     const item = await createOperator(c.env.DB, body);
@@ -31,6 +33,7 @@ chats.post('/api/operators', async (c) => {
 
 chats.put('/api/operators/:id', async (c) => {
   try {
+    if (!isGlobalAdmin(c)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
     const id = c.req.param('id');
     const body = await c.req.json();
     await updateOperator(c.env.DB, id, body);
@@ -41,7 +44,8 @@ chats.put('/api/operators/:id', async (c) => {
 });
 
 chats.delete('/api/operators/:id', async (c) => {
-  try { await deleteOperator(c.env.DB, c.req.param('id')); return c.json({ success: true, data: null }); }
+  try {
+    if (!isGlobalAdmin(c)) return c.json({ success: false, error: '管理者権限が必要です' }, 403); await deleteOperator(c.env.DB, c.req.param('id')); return c.json({ success: true, data: null }); }
   catch { return c.json({ success: false, error: 'Internal server error' }, 500); }
 });
 
@@ -169,6 +173,8 @@ chats.get('/api/chats', async (c) => {
     const status = c.req.query('status') ?? undefined;
     const operatorId = c.req.query('operatorId') ?? undefined;
     const lineAccountId = c.req.query('lineAccountId') ?? undefined;
+    const denied = await requireScopedAccess(c, lineAccountId);
+    if (denied) return denied;
     const channel = c.req.query('channel') ?? undefined;
     const assignedStaffId = c.req.query('assignedStaffId') ?? undefined;
     const intent = c.req.query('intent') ?? undefined;
@@ -283,6 +289,18 @@ chats.post('/api/chats/read-all', async (c) => {
     const body = await c.req.json<{ ids?: string[] }>().catch(() => ({ ids: [] as string[] }));
     const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === 'string').slice(0, 500) : [];
     if (ids.length === 0) return c.json({ success: false, error: 'ids is required' }, 400);
+    if (!isGlobalAdmin(c)) {
+      const allowed = new Set(await accessibleLineAccountIds(c));
+      for (let i = 0; i < ids.length; i += 90) {
+        const chunk = [...new Set(ids.slice(i, i + 90))];
+        const rows = await c.env.DB.prepare(`SELECT c.id, f.line_account_id, c.line_account_id AS chat_account_id, c.channel
+          FROM chats c LEFT JOIN friends f ON f.id = c.friend_id WHERE c.id IN (${chunk.map(() => '?').join(',')})`)
+          .bind(...chunk).all<{ id: string; line_account_id: string | null; chat_account_id: string | null; channel: string | null }>();
+        if (rows.results.length !== chunk.length || rows.results.some(row => !row.line_account_id || !allowed.has(row.line_account_id) || row.channel?.startsWith('email_') || (row.chat_account_id && row.chat_account_id !== row.line_account_id))) {
+          return c.json({ success: false, error: 'アクセスできない会話が含まれています' }, 403);
+        }
+      }
+    }
     const updated = await markChatsRead(c.env.DB, ids, jstNow());
     return c.json({ success: true, data: { updated } });
   } catch { return c.json({ success: false, error: 'Internal server error' }, 500); }
@@ -290,6 +308,8 @@ chats.post('/api/chats/read-all', async (c) => {
 
 chats.post('/api/chats/:id/read', async (c) => {
   try {
+    const denied = await requireChatScope(c, c.req.param('id'));
+    if (denied) return denied;
     const id = c.req.param('id');
     const chat = await getChatById(c.env.DB, id);
     if (!chat) return c.json({ success: false, error: 'Chat not found' }, 404);
@@ -305,6 +325,8 @@ chats.post('/api/chats/:id/read', async (c) => {
  */
 chats.post('/api/chats/:id/claim', async (c) => {
   try {
+    const denied = await requireChatScope(c, c.req.param('id'));
+    if (denied) return denied;
     const id = c.req.param('id');
     const staff = c.get('staff') as { id: string; name: string } | undefined;
     if (!staff?.id) return c.json({ success: false, error: 'Unauthorized' }, 401);
@@ -332,6 +354,7 @@ chats.post('/api/chats/:id/claim', async (c) => {
  */
 chats.post('/api/chats/intent-classify', async (c) => {
   try {
+    if (!isGlobalAdmin(c)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
     if (!c.env.GEMINI_API_KEY) return c.json({ success: false, error: 'GEMINI_API_KEY が未設定です' }, 400);
     const body = await c.req
       .json<{ limit?: number; chatIds?: string[] }>()
@@ -371,6 +394,8 @@ chats.post('/api/chats/intent-classify', async (c) => {
 
 chats.get('/api/chats/:id', async (c) => {
   try {
+    const denied = await requireChatScope(c, c.req.param('id'));
+    if (denied) return denied;
     const item = await getChatById(c.env.DB, c.req.param('id'));
     if (!item) return c.json({ success: false, error: 'Chat not found' }, 404);
 
@@ -448,14 +473,21 @@ chats.post('/api/chats', async (c) => {
   try {
     const body = await c.req.json<{ friendId: string; operatorId?: string; lineAccountId?: string | null }>();
     if (!body.friendId) return c.json({ success: false, error: 'friendId is required' }, 400);
+    const denied = await requireFriendScope(c, body.friendId);
+    if (denied) return denied;
+    const friendAccount = await c.env.DB.prepare('SELECT line_account_id FROM friends WHERE id = ?')
+      .bind(body.friendId).first<{ line_account_id: string | null }>();
+    if (body.lineAccountId && body.lineAccountId !== friendAccount?.line_account_id) return c.json({ success: false, error: 'LINEアカウント不一致' }, 403);
     const item = await createChat(c.env.DB, body);
-    if (body.lineAccountId) { await c.env.DB.prepare(`UPDATE chats SET line_account_id = ? WHERE id = ?`).bind(body.lineAccountId, item.id).run(); }
+    if (friendAccount?.line_account_id) { await c.env.DB.prepare(`UPDATE chats SET line_account_id = ? WHERE id = ?`).bind(friendAccount.line_account_id, item.id).run(); }
     return c.json({ success: true, data: { id: item.id, friendId: item.friend_id, status: item.status } }, 201);
   } catch { return c.json({ success: false, error: 'Internal server error' }, 500); }
 });
 
 chats.put('/api/chats/:id', async (c) => {
   try {
+    const denied = await requireChatScope(c, c.req.param('id'));
+    if (denied) return denied;
     const id = c.req.param('id');
     const body = await c.req.json<{ operatorId?: string | null; status?: string; notes?: string; assignedStaffId?: string | null }>();
     await updateChat(c.env.DB, id, body);
@@ -467,6 +499,8 @@ chats.put('/api/chats/:id', async (c) => {
 
 chats.post('/api/chats/:id/send', async (c) => {
   try {
+    const denied = await requireChatScope(c, c.req.param('id'));
+    if (denied) return denied;
     const chatId = c.req.param('id');
     const chat = await getChatById(c.env.DB, chatId);
     if (!chat) return c.json({ success: false, error: 'Chat not found' }, 404);
@@ -513,12 +547,14 @@ chats.post('/api/chats/:id/send', async (c) => {
     // 環境変数の共通トークンを使うと、別アカウントとして送信されて失敗する。
     // ただしアカウント未設定の友だち（旧データ）でも返信できるよう、LEFT JOINにして
     // 既定トークンへフォールバックする。
-    const friend = await c.env.DB.prepare(`SELECT f.*, la.channel_access_token
+    const friend = await c.env.DB.prepare(`SELECT f.*, la.channel_access_token, la.is_active AS account_is_active
       FROM friends f LEFT JOIN line_accounts la ON la.id = f.line_account_id
       WHERE f.id = ?`).bind(chat.friend_id).first();
     if (!friend) return c.json({ success: false, error: 'Friend not found' }, 404);
-    const token = (friend as { channel_access_token?: string | null }).channel_access_token
-      || c.env.LINE_CHANNEL_ACCESS_TOKEN;
+    const configured = friend as { line_account_id: string | null; channel_access_token?: string | null; account_is_active?: number | null };
+    const token = configured.line_account_id
+      ? (configured.account_is_active ? configured.channel_access_token : null)
+      : c.env.LINE_CHANNEL_ACCESS_TOKEN;
     if (!token) return c.json({ success: false, error: 'LINE送信設定が見つかりません' }, 400);
     const { LineClient } = await import('@line-crm/line-sdk');
     const lineClient = new LineClient(token);

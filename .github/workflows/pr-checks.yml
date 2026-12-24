@@ -65,6 +65,9 @@ jobs:
       - name: Account-scoped delivery regression tests
         run: node --experimental-strip-types --test apps/worker/tests/delivery-account-safety.test.mjs
 
+      - name: Marketing consent, cancellation, identity and access regression tests
+        run: node --experimental-strip-types --test apps/worker/tests/marketing-consent.test.mjs apps/worker/tests/loyalty-cancellation.test.mjs apps/worker/tests/account-access-safety.test.mjs apps/worker/tests/shopify-identity.test.mjs
+
       - name: Worker build
         run: pnpm --filter worker build
         env:
