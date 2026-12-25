@@ -1,0 +1,21 @@
+name: Recovery Lease Tests
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ops/release/**'
+      - '.github/workflows/release-recovery-lease.yml'
+      - '.github/workflows/recovery-lease-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: node --test ops/release/recovery-lease.test.mjs
