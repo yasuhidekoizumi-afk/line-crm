@@ -13,6 +13,7 @@ import {
   getFriendReminders,
   cancelFriendReminder,
   getReminderEnrollStats,
+  ensureReminderDeliveryClaims,
 } from '@line-crm/db';
 import type { Env } from '../index.js';
 
@@ -35,6 +36,7 @@ reminders.get('/api/reminders', async (c) => {
     } else {
       items = await getReminders(c.env.DB);
     }
+    await ensureReminderDeliveryClaims(c.env.DB);
     const statsPerReminder = await Promise.all(
       items.map((r) => getReminderEnrollStats(c.env.DB, r.id)),
     );
@@ -199,6 +201,7 @@ reminders.get('/api/friends/:friendId/reminders', async (c) => {
     const denied = await requireFriendScope(c, friendId);
     if (denied) return denied;
     const statusFilter = c.req.query('status');
+    await ensureReminderDeliveryClaims(c.env.DB);
     let items = await getFriendReminders(c.env.DB, friendId);
     if (statusFilter) {
       items = items.filter((fr) => fr.status === statusFilter);

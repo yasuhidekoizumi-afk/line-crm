@@ -30,8 +30,11 @@ emergency.get('/api/emergency/status', async (c) => {
     await ensureReminderDeliveryClaims(c.env.DB);
     const [pausedSteps, pendingReminders] = await Promise.all([
       c.env.DB.prepare("SELECT COUNT(*) AS count FROM friend_scenarios WHERE status = 'paused'").first<{ count: number }>(),
-      c.env.DB.prepare(`SELECT COUNT(*) AS count FROM friend_reminder_delivery_claims cl
-        WHERE NOT EXISTS (SELECT 1 FROM friend_reminder_deliveries d WHERE d.friend_reminder_id = cl.friend_reminder_id AND d.reminder_step_id = cl.reminder_step_id)`).first<{ count: number }>(),
+      c.env.DB.prepare(`SELECT COUNT(*) AS count FROM (
+        SELECT friend_reminder_id, reminder_step_id FROM friend_reminder_delivery_claims cl
+        WHERE NOT EXISTS (SELECT 1 FROM friend_reminder_deliveries d WHERE d.friend_reminder_id = cl.friend_reminder_id AND d.reminder_step_id = cl.reminder_step_id)
+        UNION SELECT friend_reminder_id, reminder_step_id FROM friend_reminder_delivery_holds
+      )`).first<{ count: number }>(),
     ]);
     return c.json({
       success: true,
