@@ -232,3 +232,24 @@ print(json.dumps(dict(db.execute(sql).fetchone())))
   assert.deepEqual(initial,clear());
   assert.deepEqual(unsafe,{due_or_invalid:2,sending:1,scenarios:2,reminders:1,email_campaigns:2,email_flows:1,running_cron:1,webhook_unresolved:3,negative_balances:2,new_safety_tables:3});
 });
+
+test('private target diagnostic reports only fixed failed predicate labels, not values', () => {
+  const {env,config}=context();
+  const secretLike='never-print-private-config-identifier';
+  const bad={...config,name:secretLike,account_id:secretLike,d1_databases:[{binding:secretLike,database_id:secretLike}]};
+  assert.throws(()=>validateContext({...env,CRM_PRODUCTION_CONFIG_JSON:JSON.stringify(bad)},'preflight'),e=>{
+    assert.equal(e.message,'INVALID_PRODUCTION_TARGET_WORKER_NAME_ACCOUNT_MATCH_D1_BINDING_D1_ID_FORMAT');
+    assert.ok(!e.message.includes(secretLike));
+    return true;
+  });
+  assert.throws(()=>validateContext({...env,CRM_PRODUCTION_CONFIG_JSON:'null'},'preflight'),/INVALID_PRODUCTION_TARGET/);
+});
+test('API failures identify only the fixed upstream stage without URL, body, or token',async()=>{
+  const {env,config}=context();
+  const api=createApi({env,config,request:async()=>{throw Error('never-print-private-transport-data');}});
+  await assert.rejects(api.version(),{message:'UPSTREAM_API_FAILED_CF_DEPLOYMENTS'});
+  await assert.rejects(api.crons(),{message:'UPSTREAM_API_FAILED_CF_SCHEDULES'});
+  await assert.rejects(api.safety(),{message:'UPSTREAM_API_FAILED_CF_D1_QUERY'});
+  await assert.rejects(api.watchdog(),{message:'UPSTREAM_API_FAILED_GH_WATCHDOG'});
+  await assert.rejects(api.noDeployments(),{message:'UPSTREAM_API_FAILED_GH_RUNS'});
+});

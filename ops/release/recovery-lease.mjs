@@ -42,10 +42,18 @@ export function validateContext(env, mode) {
   let config;
   try { config = JSON.parse(env.CRM_PRODUCTION_CONFIG_JSON ?? ''); }
   catch { throw new Error('INVALID_PRIVATE_CONFIG'); }
-  require(config?.name === 'oryzae-line-crm' && config.account_id === env.CLOUDFLARE_ACCOUNT_ID &&
-    !config.env && config.d1_databases?.length === 1 && config.d1_databases[0]?.binding === 'DB' &&
-    VERSION.test(config.d1_databases[0]?.database_id ?? '') &&
-    config.d1_databases[0].database_id !== '00000000-0000-4000-8000-000000000001', 'INVALID_PRODUCTION_TARGET');
+  // Diagnose only fixed predicate names; never emit configuration values.
+  const targetChecks = [
+    ['WORKER_NAME', config?.name === 'oryzae-line-crm'],
+    ['ACCOUNT_MATCH', config?.account_id === env.CLOUDFLARE_ACCOUNT_ID],
+    ['NO_ENV', !config?.env],
+    ['D1_COUNT', config?.d1_databases?.length === 1],
+    ['D1_BINDING', config?.d1_databases?.[0]?.binding === 'DB'],
+    ['D1_ID_FORMAT', VERSION.test(config?.d1_databases?.[0]?.database_id ?? '')],
+    ['D1_NOT_PLACEHOLDER', config?.d1_databases?.[0]?.database_id !== '00000000-0000-4000-8000-000000000001'],
+  ];
+  const failures = targetChecks.filter(([, ok]) => !ok).map(([label]) => label);
+  require(failures.length === 0, 'INVALID_PRODUCTION_TARGET_' + failures.join('_'));
   return config;
 }
 
@@ -53,7 +61,7 @@ export function createApi({env, config, request = fetch}) {
   const cf = 'https://api.cloudflare.com/client/v4/accounts/' + encodeURIComponent(config.account_id);
   const cfScript = cf + '/workers/scripts/' + encodeURIComponent(config.name);
   const gh = 'https://api.github.com/repos/' + env.GITHUB_REPOSITORY + '/actions/workflows/';
-  async function call(url, token, method, body, noContent = false) {
+  async function call(url, token, method, body, noContent = false, stage = 'UNKNOWN') {
     let res;
     try {
       res = await request(url, {
@@ -65,10 +73,12 @@ export function createApi({env, config, request = fetch}) {
       require(res.ok, 'UPSTREAM_API_FAILED');
       if (noContent) return;
       return await res.json();
-    } catch { throw new Error('UPSTREAM_API_FAILED'); }
+    } catch { throw new Error('UPSTREAM_API_FAILED_' + stage); }
   }
-  const cloud = (path, method = 'GET', body) => call(path, env.CLOUDFLARE_API_TOKEN, method, body);
-  const github = (path, method = 'GET', noContent = false) => call(gh + path, env.GH_TOKEN, method, undefined, noContent);
+  const cloud = (path, method = 'GET', body) => call(path, env.CLOUDFLARE_API_TOKEN, method, body, false,
+    path.endsWith('/deployments') ? 'CF_DEPLOYMENTS' : path.endsWith('/schedules') ? 'CF_SCHEDULES' : 'CF_D1_QUERY');
+  const github = (path, method = 'GET', noContent = false) => call(gh + path, env.GH_TOKEN, method, undefined, noContent,
+    path.includes('/runs?') ? 'GH_RUNS' : path.endsWith('/enable') ? 'GH_ENABLE' : 'GH_WATCHDOG');
   return {
     async version() {
       const d = await cloud(cfScript + '/deployments');
