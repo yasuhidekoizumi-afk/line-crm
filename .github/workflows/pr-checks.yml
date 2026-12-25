@@ -89,6 +89,14 @@ jobs:
         env:
           WRANGLER_SEND_METRICS: 'false'
 
+      - name: Rehearse paused production build shape with fake settings
+        run: node apps/worker/scripts/rehearse-paused-release-build.mjs
+        env:
+          VITE_LIFF_ID: dummy-liff-id
+          VITE_BOT_BASIC_ID: '@dummy'
+          VITE_CALENDAR_CONNECTION_ID: dummy-calendar-connection
+          WRANGLER_SEND_METRICS: 'false'
+
       - name: Web build
         run: pnpm --filter web build
         env:

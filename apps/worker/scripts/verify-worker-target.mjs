@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { REHEARSAL_NAME, REHEARSAL_ACCOUNT, REHEARSAL_DB } from './paused-release-config.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mode = process.argv[2];
-assert.ok(['validation', 'production'].includes(mode), 'explicit target required');
+assert.ok(['validation', 'production', 'production-rehearsal'].includes(mode), 'explicit target required');
 const read = path => JSON.parse(readFileSync(path, 'utf8'));
 const redirectPath = resolve(root, '.wrangler/deploy/config.json');
 const redirect = read(redirectPath);
@@ -45,7 +46,16 @@ if (mode === 'validation') {
   ]) {
     if (actual !== expected) throw new Error('Production build target changed unexpectedly');
   }
-  if (dbs[0].database_id === synthetic || config.name === 'crm-local-validation') {
+  if (mode === 'production-rehearsal') {
+    assert.equal(config.name, REHEARSAL_NAME);
+    assert.equal(config.account_id, REHEARSAL_ACCOUNT);
+    assert.equal(dbs[0].database_id, REHEARSAL_DB);
+    assert.equal(config.workers_dev, false);
+    assert.equal(config.preview_urls, false);
+    assert.equal(config.routes?.length ?? 0, 0);
+    assert.equal(config.r2_buckets?.[0]?.bucket_name, 'synthetic-only-never-deploy');
+  } else if (dbs[0].database_id === synthetic || config.name === 'crm-local-validation' ||
+    config.name === REHEARSAL_NAME || config.account_id === REHEARSAL_ACCOUNT || dbs[0].database_id === REHEARSAL_DB) {
     throw new Error('Synthetic configuration cannot be deployed to production');
   }
 }
