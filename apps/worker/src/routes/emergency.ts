@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { Env } from '../index.js';
 import { ensureReminderDeliveryClaims } from '@line-crm/db';
+import { countLoyaltyCancellationReviews } from '../services/loyalty-cancellation.js';
 import {
   areLineBroadcastsPaused,
   getLineDeliverySafetyStatus,
@@ -28,13 +29,14 @@ emergency.get('/api/emergency/status', async (c) => {
         FROM broadcasts WHERE status = 'scheduled'`)
       .first<{ count: number; due_or_invalid: number }>();
     await ensureReminderDeliveryClaims(c.env.DB);
-    const [pausedSteps, pendingReminders] = await Promise.all([
+    const [pausedSteps, pendingReminders, pointCancellationReviews] = await Promise.all([
       c.env.DB.prepare("SELECT COUNT(*) AS count FROM friend_scenarios WHERE status = 'paused'").first<{ count: number }>(),
       c.env.DB.prepare(`SELECT COUNT(*) AS count FROM (
         SELECT friend_reminder_id, reminder_step_id FROM friend_reminder_delivery_claims cl
         WHERE NOT EXISTS (SELECT 1 FROM friend_reminder_deliveries d WHERE d.friend_reminder_id = cl.friend_reminder_id AND d.reminder_step_id = cl.reminder_step_id)
         UNION SELECT friend_reminder_id, reminder_step_id FROM friend_reminder_delivery_holds
       )`).first<{ count: number }>(),
+      countLoyaltyCancellationReviews(c.env.DB),
     ]);
     return c.json({
       success: true,
@@ -46,6 +48,8 @@ emergency.get('/api/emergency/status', async (c) => {
         dueOrInvalidBroadcasts: scheduled?.due_or_invalid ?? 0,
         pausedScenarioEnrollments: pausedSteps?.count ?? 0,
         reminderDeliveriesAwaitingReview: pendingReminders?.count ?? 0,
+        pointCancellationReviews,
+        legacyPointRollbackBlocked: pointCancellationReviews > 0,
       },
     });
   } catch (err) {

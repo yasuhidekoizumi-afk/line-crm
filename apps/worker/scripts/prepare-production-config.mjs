@@ -28,6 +28,9 @@ const valid =
   !c.env &&
   c.assets?.not_found_handling === 'single-page-application';
 if (!valid) throw new Error('Private production configuration failed binding validation');
+// Keep the independently established maintenance window in force after publication.
+c.triggers = { ...(c.triggers ?? {}), crons: [] };
+c.keep_vars = true;
 // Do not log, commit or upload this runner-local configuration.
 writeFileSync(resolve(root, 'wrangler.json'), JSON.stringify(c), { mode: 0o600, flag: 'wx' });
 unlinkSync(resolve(root, 'wrangler.toml'));

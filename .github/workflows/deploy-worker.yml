@@ -7,6 +7,14 @@ on:
         description: 'Exact verified main commit SHA'
         required: true
         type: string
+      approved_previous_version:
+        description: 'Full active Cloudflare version UUID recorded before deployment'
+        required: true
+        type: string
+      maintenance_verified:
+        description: 'Owner confirmed stopped schedulers, drained jobs and writes, fresh backup, no unsafe pending work'
+        required: true
+        type: boolean
 
 concurrency:
   group: deploy-production-worker
@@ -14,6 +22,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   deploy:
@@ -61,7 +70,16 @@ jobs:
       - name: Verify built production target
         run: node apps/worker/scripts/verify-worker-target.mjs production
 
-      - name: Deploy the verified Worker
+      - name: Verify independently paused schedulers and previous version
+        env:
+          APPROVED_PREVIOUS_VERSION: ${{ inputs.approved_previous_version }}
+          MAINTENANCE_VERIFIED: ${{ inputs.maintenance_verified }}
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node apps/worker/scripts/verify-maintenance-window.mjs before
+
+      - name: Deploy the verified Worker (cron stays disabled)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -69,8 +87,17 @@ jobs:
         working-directory: apps/worker
         run: |
           test -n "$CLOUDFLARE_API_TOKEN"
-          if ! pnpm exec wrangler deploy --message "GitHub main $GITHUB_SHA" --triggers "* * * * *" --triggers "0 * * * *" --triggers "0 0 * * *" > "$RUNNER_TEMP/crm-worker-deploy.log" 2>&1; then
+          if ! pnpm exec wrangler deploy --message "GitHub main $GITHUB_SHA" --keep-vars > "$RUNNER_TEMP/crm-worker-deploy.log" 2>&1; then
             echo "Production deployment failed; configuration details are not published."
             exit 1
           fi
           echo "Production Worker deployed for approved commit $GITHUB_SHA"
+
+      - name: Verify schedulers remain paused after deployment
+        env:
+          APPROVED_PREVIOUS_VERSION: ${{ inputs.approved_previous_version }}
+          MAINTENANCE_VERIFIED: ${{ inputs.maintenance_verified }}
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node apps/worker/scripts/verify-maintenance-window.mjs after

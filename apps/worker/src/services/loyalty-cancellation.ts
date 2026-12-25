@@ -1,3 +1,17 @@
+export async function ensureLoyaltyCancellationReviews(db: D1Database): Promise<void> {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS loyalty_cancellation_reviews (
+    order_id TEXT PRIMARY KEY, reason TEXT NOT NULL, created_at TEXT NOT NULL
+  )`).run();
+}
+
+export async function countLoyaltyCancellationReviews(db: D1Database): Promise<number> {
+  await ensureLoyaltyCancellationReviews(db);
+  const result = await db.prepare('SELECT COUNT(*) AS count FROM loyalty_cancellation_reviews')
+    .first<{ count: number }>();
+  if (!result || !Number.isSafeInteger(result.count)) throw new Error('Cancellation review count unavailable');
+  return result.count;
+}
+
 /**
  * 注文取消の既存ポイント付与を一度だけ精算する。
  * 残高不足や複数候補は自動で負残高・ランク変更せず、確認待ちにする。
@@ -19,18 +33,14 @@ export async function reverseCancelledOrderPoints(db: D1Database, orderId: strin
   const matchingPaid = awards.results.filter(a => a.idempotency_key === 'orders-paid:' + orderId);
   const award = matchingPaid.length === 1 ? matchingPaid[0] : awards.results.length === 1 ? awards.results[0] : null;
   const review = async (reason: string) => {
-    await db.prepare(`CREATE TABLE IF NOT EXISTS loyalty_cancellation_reviews (
-      order_id TEXT PRIMARY KEY, reason TEXT NOT NULL, created_at TEXT NOT NULL
-    )`).run();
+    await ensureLoyaltyCancellationReviews(db);
     await db.prepare(`INSERT OR IGNORE INTO loyalty_cancellation_reviews (order_id, reason, created_at)
       VALUES (?, ?, ?)`).bind(orderId, reason, new Date().toISOString()).run();
     return { status: 'requires_review' as const };
   };
 
   // Once held, only staff review may resolve it; webhook retry must not consume later awards.
-  await db.prepare(`CREATE TABLE IF NOT EXISTS loyalty_cancellation_reviews (
-    order_id TEXT PRIMARY KEY, reason TEXT NOT NULL, created_at TEXT NOT NULL
-  )`).run();
+  await ensureLoyaltyCancellationReviews(db);
   if (await db.prepare('SELECT 1 FROM loyalty_cancellation_reviews WHERE order_id = ?').bind(orderId).first()) {
     return { status: 'requires_review' };
   }

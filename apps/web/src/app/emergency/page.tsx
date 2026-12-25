@@ -201,6 +201,14 @@ export default function EmergencyPage() {
         </div>
       </div>
 
+      <div className="mb-6 rounded-lg border border-gray-200 bg-white p-4">
+        <p className="text-xs text-gray-500">注文取消ポイント・確認待ち</p>
+        <p className="mt-1 text-lg font-bold text-gray-900">{emergencyStatus?.pointCancellationReviews ?? '-'}</p>
+        {emergencyStatus?.legacyPointRollbackBlocked === true && (
+          <p className="mt-2 text-sm font-medium text-red-700">旧版への切り戻しは禁止。確認待ちの注文を照合し、安全な修正版で復旧してください。</p>
+        )}
+      </div>
+
       {/* Action cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
         {actions.map((action) => (

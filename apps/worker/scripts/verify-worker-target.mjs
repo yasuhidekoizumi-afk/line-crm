@@ -31,6 +31,10 @@ if (mode === 'validation') {
   assert.equal(Object.keys(config.vars ?? {}).length, 0);
 } else {
   const source = read(resolve(root, 'wrangler.json'));
+  if (!Array.isArray(config.triggers?.crons) || config.triggers.crons.length !== 0
+      || config.keep_vars !== true) {
+    throw new Error('Production build must preserve paused cron and dashboard variables');
+  }
   // Compare privately supplied settings, without printing their values.
   for (const [actual, expected] of [
     [config.name, source.name],

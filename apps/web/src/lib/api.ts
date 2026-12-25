@@ -97,6 +97,8 @@ export interface EmergencyStatus {
   dueOrInvalidBroadcasts?: number
   pausedScenarioEnrollments?: number
   reminderDeliveriesAwaitingReview?: number
+  pointCancellationReviews?: number
+  legacyPointRollbackBlocked?: boolean
 }
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL
