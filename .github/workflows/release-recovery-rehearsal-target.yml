@@ -1,0 +1,10 @@
+name: Recovery Rehearsal Target
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  inert:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 1
+    steps:
+      - run: echo "Inert test only; no secrets, network, or production actions."

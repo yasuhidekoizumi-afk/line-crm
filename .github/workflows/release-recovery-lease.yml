@@ -1,0 +1,111 @@
+name: Release Recovery Lease
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'preflight = read-only; rehearsal = isolated inert targets only; arm = recover unchanged legacy scheduler settings after 60 minutes'
+        required: true
+        type: choice
+        default: preflight
+        options: [preflight, rehearsal, arm]
+      approved_sha:
+        description: 'Exact main commit containing this reviewed recovery workflow'
+        required: true
+        type: string
+      approved_previous_version:
+        description: 'Exact currently active production Worker UUID'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-recovery-lease
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      deadline: ${{ steps.check.outputs.deadline }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify source and baseline (read-only)
+        id: check
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          APPROVED_PREVIOUS_VERSION: ${{ inputs.approved_previous_version }}
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CRM_PRODUCTION_CONFIG_JSON: ${{ secrets.CRM_PRODUCTION_CONFIG_JSON }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node ops/release/recovery-lease.mjs preflight
+
+  wait:
+    if: inputs.mode == 'arm'
+    needs: preflight
+    runs-on: ubuntu-22.04
+    timeout-minutes: 65
+    permissions: {}
+    steps:
+      - name: Independent maintenance lease
+        env:
+          LEASE_DEADLINE: ${{ needs.preflight.outputs.deadline }}
+        run: |
+          node --input-type=module -e '
+            const deadline=Number(process.env.LEASE_DEADLINE);
+            const remaining=deadline-Math.floor(Date.now()/1000);
+            if(!Number.isSafeInteger(deadline)||remaining<=0||remaining>3600)process.exit(1);
+            console.log("RECOVERY_ARMED deadline_utc="+new Date(deadline*1000).toISOString());
+            await new Promise(r=>setTimeout(r,remaining*1000+1000));
+          '
+
+  recover:
+    if: always() && needs.preflight.result == 'success' && (inputs.mode == 'arm' || inputs.mode == 'rehearsal') && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [preflight, wait]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    concurrency:
+      group: deploy-production-worker
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: write # Only this job needs to re-enable the original watchdog.
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Restore only when legacy version and safety checks match
+        if: inputs.mode == 'arm'
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          APPROVED_PREVIOUS_VERSION: ${{ inputs.approved_previous_version }}
+          LEASE_INTENT: ${{ inputs.mode }}
+          LEASE_DEADLINE: ${{ needs.preflight.outputs.deadline }}
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CRM_PRODUCTION_CONFIG_JSON: ${{ secrets.CRM_PRODUCTION_CONFIG_JSON }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node ops/release/recovery-lease.mjs recover
+
+      - name: Rehearse on a new inert Worker and dummy workflow only
+        if: inputs.mode == 'rehearsal'
+        env:
+          LEASE_INTENT: ${{ inputs.mode }}
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node ops/release/recovery-rehearsal.mjs
