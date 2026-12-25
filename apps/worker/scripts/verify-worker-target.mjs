@@ -54,8 +54,8 @@ if (mode === 'validation') {
     assert.equal(config.preview_urls, false);
     assert.equal(config.routes?.length ?? 0, 0);
     assert.equal(config.r2_buckets?.[0]?.bucket_name, 'synthetic-only-never-deploy');
-  } else if (dbs[0].database_id === synthetic || config.name === 'crm-local-validation' ||
-    config.name === REHEARSAL_NAME || config.account_id === REHEARSAL_ACCOUNT || dbs[0].database_id === REHEARSAL_DB) {
+  } else if (dbs[0].database_id === synthetic || config.name !== 'oryzae-line-crm' ||
+    config.account_id === REHEARSAL_ACCOUNT || dbs[0].database_id === REHEARSAL_DB) {
     throw new Error('Synthetic configuration cannot be deployed to production');
   }
 }

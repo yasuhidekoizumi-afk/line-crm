@@ -11,6 +11,10 @@ on:
         description: 'Full active Cloudflare version UUID recorded before deployment'
         required: true
         type: string
+      recovery_run_id:
+        description: 'Exact active, freshly armed recovery lease workflow run ID'
+        required: true
+        type: string
       maintenance_verified:
         description: 'Owner confirmed stopped schedulers, drained jobs and writes, fresh backup, no unsafe pending work'
         required: true
@@ -28,6 +32,7 @@ jobs:
   deploy:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -38,6 +43,14 @@ jobs:
           test "$GITHUB_REF" = "refs/heads/main"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$APPROVED_SHA" = "$GITHUB_SHA"
+
+      - name: Confirm independent recovery lease before build
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          APPROVED_PREVIOUS_VERSION: ${{ inputs.approved_previous_version }}
+          RECOVERY_RUN_ID: ${{ inputs.recovery_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: node ops/release/verify-release-lease.mjs lease
 
       - uses: pnpm/action-setup@v4
         with:
@@ -78,6 +91,16 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node apps/worker/scripts/verify-maintenance-window.mjs before
+
+      - name: Recheck lease and fixed D1 safety counts immediately before deploy
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          APPROVED_PREVIOUS_VERSION: ${{ inputs.approved_previous_version }}
+          RECOVERY_RUN_ID: ${{ inputs.recovery_run_id }}
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node ops/release/verify-release-lease.mjs before-deploy
 
       - name: Deploy the verified Worker (cron stays disabled)
         env:

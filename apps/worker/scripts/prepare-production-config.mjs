@@ -1,7 +1,7 @@
 import { writeFileSync, unlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { pausedReleaseConfig, REHEARSAL_NAME, REHEARSAL_ACCOUNT, REHEARSAL_DB } from './paused-release-config.mjs';
+import { pausedReleaseConfig, REHEARSAL_ACCOUNT, REHEARSAL_DB } from './paused-release-config.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 if (process.env.GITHUB_REF !== 'refs/heads/main' || process.env.GITHUB_ACTIONS !== 'true') {
@@ -15,7 +15,7 @@ try {
 }
 // Reject placeholders, missing bindings, or additional deployment environments.
 const valid =
-  typeof c.name === 'string' && c.name.length > 0 && c.name !== 'crm-local-validation' && c.name !== REHEARSAL_NAME &&
+  c.name === 'oryzae-line-crm' &&
   c.account_id === process.env.CLOUDFLARE_ACCOUNT_ID &&
   typeof c.account_id === 'string' && c.account_id.length > 0 && c.account_id !== REHEARSAL_ACCOUNT &&
   c.main === 'src/index.ts' &&
