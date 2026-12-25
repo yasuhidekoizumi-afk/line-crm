@@ -32,6 +32,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       deadline: ${{ steps.check.outputs.deadline }}
+      previous_fingerprint: ${{ steps.check.outputs.previous_fingerprint }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -50,6 +51,7 @@ jobs:
           node ops/release/recovery-lease.mjs preflight
 
   wait:
+    name: lease-wait-${{ needs.preflight.outputs.previous_fingerprint }}-${{ needs.preflight.outputs.deadline }}
     if: inputs.mode == 'arm'
     needs: preflight
     runs-on: ubuntu-22.04

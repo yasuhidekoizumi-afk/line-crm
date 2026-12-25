@@ -1,3 +1,4 @@
+import { isGlobalAdmin } from '../middleware/account-access.js';
 import { Hono } from 'hono';
 import { authMiddleware } from '../middleware/auth.js';
 import { batchMatchAll, matchShopifyOrderToFriend, applyMatch } from '../services/shopify-matching.js';
@@ -51,8 +52,9 @@ shopifyAutoMatch.get('/api/shopify/auto-match/stats', async (c) => {
 // POST /api/shopify/auto-match/run — バッチマッチング実行
 shopifyAutoMatch.post('/api/shopify/auto-match/run', async (c) => {
   try {
+    if (!isGlobalAdmin(c)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
     const body = await c.req.json<{ limit?: number }>().catch(() => ({} as { limit?: number }));
-    // customer_name カラムがない場合は、既存の shopify_customer_id + email + phone ベースのマッチングにフォールバック
+    // 顧客名は結果表示のみ。マッチングには既存の一意なShopify顧客IDを使用する。
     const hasCN = await hasCustomerNameColumn(c.env.DB);
     const result = await batchMatchAll(c.env.DB, {
       limit: body.limit ?? 500,
@@ -67,6 +69,7 @@ shopifyAutoMatch.post('/api/shopify/auto-match/run', async (c) => {
 // POST /api/shopify/auto-match/single — 単一注文マッチング（デバッグ用）
 shopifyAutoMatch.post('/api/shopify/auto-match/single', async (c) => {
   try {
+    if (!isGlobalAdmin(c)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
     const body = await c.req.json<{ shopifyOrderId: string }>();
 
     const hasCN = await hasCustomerNameColumn(c.env.DB);
@@ -80,12 +83,8 @@ shopifyAutoMatch.post('/api/shopify/auto-match/single', async (c) => {
     if (!order) return c.json({ success: false, error: 'Order not found' }, 404);
 
     const candidate = await matchShopifyOrderToFriend(c.env.DB, order as any);
-
-    if (candidate) {
-      await applyMatch(c.env.DB, body.shopifyOrderId, candidate.id, (order as any).shopify_customer_id);
-    }
-
-    return c.json({ success: true, data: { order, candidate } });
+    const applied = candidate ? await applyMatch(c.env.DB, body.shopifyOrderId, candidate.id, (order as any).shopify_customer_id) : false;
+    return c.json({ success: true, data: { order, candidate, applied } });
   } catch (e) {
     return c.json({ success: false, error: String(e) }, 500);
   }

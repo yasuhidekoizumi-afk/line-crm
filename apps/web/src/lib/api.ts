@@ -94,6 +94,11 @@ export interface EmergencyStatus {
   riskLevel: 'normal' | 'warning' | 'danger'
   recentUnfollows: number
   scheduledBroadcasts: number
+  dueOrInvalidBroadcasts?: number
+  pausedScenarioEnrollments?: number
+  reminderDeliveriesAwaitingReview?: number
+  pointCancellationReviews?: number
+  legacyPointRollbackBlocked?: boolean
 }
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL
@@ -293,7 +298,7 @@ export const api = {
   emergency: {
     status: () => fetchApi<ApiResponse<EmergencyStatus>>('/api/emergency/status'),
     stopBroadcasts: () => fetchApi<ApiResponse<{ paused: boolean; unscheduledBroadcasts: number }>>('/api/emergency/stop-broadcasts', { method: 'POST' }),
-    resumeBroadcasts: () => fetchApi<ApiResponse<{ paused: boolean }>>('/api/emergency/resume-broadcasts', { method: 'POST' }),
+    resumeBroadcasts: (acknowledgePendingDeliveries: boolean) => fetchApi<ApiResponse<{ paused: boolean }>>('/api/emergency/resume-broadcasts', { method: 'POST', body: JSON.stringify({ acknowledgePendingDeliveries }) }),
   },
   friends: {
     list: (params?: FriendListParams) => {

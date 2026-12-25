@@ -1,11 +1,97 @@
-export interface ShopifyOrderForMatch { shopify_order_id: string; shopify_customer_id: string | null; customer_name: string | null; email: string | null; phone: string | null; }
-export interface FriendCandidate { id: string; displayName: string; score: number; matchedBy: 'name_exact'|'name_partial'|'phone'|'email'|'shopify_customer_id'; }
-function n(name:string):string{return name.replace(/[\u3000\s]+/g,'').replace(/[Ａ-Ｚａ-ｚ０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-0xFEE0)).toLowerCase()}
-function v(name:string):string[]{const w=n(name);const p=name.trim().split(/[\s\u3000]+/);const s=new Set<string>();s.add(w);if(p.length>=2){s.add(n(p.join('')));s.add(n([...p].reverse().join('')));for(const x of p)if(x.length>=2)s.add(n(x))}return[...s]}
-async function byName(db:D1Database,cn:string):Promise<{friendId:string;displayName:string;matchedBy:string}|null>{try{for(const q of v(cn)){const f=await db.prepare("SELECT id, display_name FROM friends WHERE REPLACE(LOWER(display_name), ' ', '') = REPLACE(LOWER(?), ' ', '') LIMIT 1").bind(q).first<{id:string;display_name:string}>();if(f)return{friendId:f.id,displayName:f.display_name,matchedBy:'name_exact'}}for(const q of v(cn).slice(0,2)){const f=await db.prepare("SELECT id, display_name FROM friends WHERE display_name LIKE ? COLLATE NOCASE LIMIT 1").bind(`%${q}%`).first<{id:string;display_name:string}>();if(f)return{friendId:f.id,displayName:f.display_name,matchedBy:'name_partial'}}}catch{}return null}
-async function byPhone(db:D1Database,ph:string):Promise<{friendId:string;displayName:string}|null>{try{const n2=ph.replace(/^\+81/,'0').replace(/[-\s]/g,'');if(n2.length<10)return null;const f=await db.prepare("SELECT id, display_name FROM friends WHERE metadata LIKE ? LIMIT 1").bind(`%${n2}%`).first<{id:string;display_name:string}>();if(f)return{friendId:f.id,displayName:f.display_name}}catch{}return null}
-async function byEmail(db:D1Database,em:string):Promise<{friendId:string;displayName:string}|null>{if(!em)return null;const e=em.toLowerCase().trim();try{const f=await db.prepare("SELECT id, display_name FROM friends WHERE LOWER(json_extract(metadata, '$.email')) = ? LIMIT 1").bind(e).first<{id:string;display_name:string}>();if(f)return{friendId:f.id,displayName:f.display_name}}catch{}try{const u=await db.prepare("SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1").bind(e).first<{id:string}>();if(u){const f=await db.prepare("SELECT id, display_name FROM friends WHERE user_id = ? LIMIT 1").bind(u.id).first<{id:string;display_name:string}>();if(f)return{friendId:f.id,displayName:f.display_name}}}catch{}return null}
-export async function matchShopifyOrderToFriend(db:D1Database,o:ShopifyOrderForMatch):Promise<FriendCandidate|null>{if(o.shopify_customer_id){try{const e=await db.prepare("SELECT friend_id FROM loyalty_points WHERE shopify_customer_id = ? LIMIT 1").bind(o.shopify_customer_id).first<{friend_id:string}>();if(e?.friend_id){const f=await db.prepare("SELECT display_name FROM friends WHERE id = ?").bind(e.friend_id).first<{display_name:string}>();return{id:e.friend_id,displayName:f?.display_name||'',score:100,matchedBy:'shopify_customer_id'}}}catch{}}if(o.customer_name){const m=await byName(db,o.customer_name);if(m)return{id:m.friendId,displayName:m.displayName,score:m.matchedBy==='name_exact'?95:70,matchedBy:m.matchedBy as 'name_exact'|'name_partial'}}if(o.email){const m=await byEmail(db,o.email);if(m)return{id:m.friendId,displayName:m.displayName,score:80,matchedBy:'email'}}if(o.phone){const m=await byPhone(db,o.phone);if(m)return{id:m.friendId,displayName:m.displayName,score:60,matchedBy:'phone'}}return null}
-export async function applyMatch(db:D1Database,oid:string,fid:string,scid:string|null):Promise<boolean>{try{if(scid){const e=await db.prepare("SELECT id FROM loyalty_points WHERE friend_id = ?").bind(fid).first<{id:string}>();if(e){await db.prepare("UPDATE loyalty_points SET shopify_customer_id = ? WHERE friend_id = ? AND (shopify_customer_id IS NULL OR shopify_customer_id = '')").bind(scid,fid).run()}else{await db.prepare("INSERT INTO loyalty_points (id, friend_id, balance, total_spent, rank, shopify_customer_id) VALUES (?, ?, 0, 0, 'レギュラー', ?)").bind(crypto.randomUUID(),fid,scid).run()}}await db.prepare("UPDATE shopify_orders SET friend_id = ? WHERE shopify_order_id = ?").bind(fid,oid).run();return true}catch{return false}}
-export async function batchMatchAll(db:D1Database,opts:{limit?:number;useCustomerName?:boolean}={}):Promise<{totalUnmatchedOrders:number;matched:number;skipped:number;errors:number;results:Array<{shopify_order_id:string;customer_name:string|null;friend_name:string|null;matched_by:string}>}>{const lim=opts.limit??500;const ucn=opts.useCustomerName??false;try{const nc=ucn?', customer_name':'';const nn=ucn?'':', NULL as customer_name';const rows=await db.prepare(`SELECT shopify_order_id, shopify_customer_id${nc}${nn}, email, phone FROM shopify_orders WHERE friend_id IS NULL AND cancelled_at IS NULL ORDER BY processed_at DESC LIMIT ?`).bind(lim).all<ShopifyOrderForMatch>();const res:any[]=[];let m=0,s=0,er=0;for(const o of rows.results){try{const c=await matchShopifyOrderToFriend(db,o);if(c&&c.score>=60){const ok=await applyMatch(db,o.shopify_order_id,c.id,o.shopify_customer_id);if(ok){m++;res.push({shopify_order_id:o.shopify_order_id,customer_name:o.customer_name,friend_name:c.displayName,matched_by:c.matchedBy})}else er++}else s++}catch{er++}}return{totalUnmatchedOrders:rows.results.length,matched:m,skipped:s,errors:er,results:res}}catch{return{totalUnmatchedOrders:0,matched:0,skipped:0,errors:1,results:[]}}}
+import { linkedIdentityCtes } from './shopify-identity.js';
+
+export interface ShopifyOrderForMatch {
+  shopify_order_id: string;
+  shopify_customer_id: string | null;
+  customer_name: string | null;
+  email: string | null;
+  phone: string | null;
+}
+export interface FriendCandidate {
+  id: string;
+  displayName: string;
+  score: number;
+  matchedBy: 'shopify_customer_id';
+}
+
+/**
+ * 自動処理は既存の一意なShopify顧客IDの関係のみを使う。
+ * 氏名・メール・電話は本人確認ではないため、ポイント会員を作成/変更しない。
+ * 同一IDのShopify専用仮登録と実LINE友だちが1件ずつなら、注文参照先はLINE友だち。
+ * それ以外の不明・複数候補は未紐付けのまま、人による確認に回す。
+ */
+export async function matchShopifyOrderToFriend(
+  db: D1Database,
+  order: ShopifyOrderForMatch,
+): Promise<FriendCandidate | null> {
+  const customerId = order.shopify_customer_id;
+  if (!customerId) return null;
+  const { results } = await db.prepare(
+    `WITH ${linkedIdentityCtes}
+       SELECT f.id, f.display_name FROM canonical_friend cf
+       JOIN friends f ON f.id = cf.id
+       WHERE EXISTS (SELECT 1 FROM loyalty_points lp
+         WHERE lp.shopify_customer_id = ?1 AND lp.friend_id = f.id)`,
+  ).bind(customerId).all<{ id: string; display_name: string | null }>();
+  if (results.length !== 1) return null;
+  return { id: results[0].id, displayName: results[0].display_name ?? '', score: 100, matchedBy: 'shopify_customer_id' };
+}
+
+/** 更新時も一意性・注文の顧客ID・未紐付け状態を同一SQLで確認する。 */
+export async function applyMatch(
+  db: D1Database,
+  orderId: string,
+  friendId: string,
+  customerId: string | null,
+): Promise<boolean> {
+  if (!customerId) return false;
+  const result = await db.prepare(
+    `WITH ${linkedIdentityCtes}
+       UPDATE shopify_orders SET friend_id = ?3
+       WHERE shopify_order_id = ?2
+         AND shopify_customer_id = ?1
+         AND cancelled_at IS NULL
+         AND friend_id IS NULL
+         AND EXISTS (SELECT 1 FROM canonical_friend WHERE id = ?3)
+         AND EXISTS (SELECT 1 FROM loyalty_points lp
+           WHERE lp.shopify_customer_id = ?1 AND lp.friend_id = ?3)`,
+  ).bind(customerId, orderId, friendId).run();
+  return (result.meta?.changes ?? 0) === 1;
+}
+
+export async function batchMatchAll(
+  db: D1Database,
+  opts: { limit?: number; useCustomerName?: boolean } = {},
+): Promise<{
+  totalUnmatchedOrders: number; matched: number; skipped: number; errors: number;
+  results: Array<{ shopify_order_id: string; customer_name: string | null; friend_name: string | null; matched_by: string }>;
+}> {
+  const limit = Math.max(1, Math.min(500, Math.trunc(opts.limit ?? 500) || 500));
+  const nameColumn = opts.useCustomerName ? 'customer_name' : 'NULL AS customer_name';
+  // 未確認の新着注文で毎回上限を使い切らないよう、既存リンクがある候補だけを取得。
+  const rows = await db.prepare(
+    `SELECT o.shopify_order_id, o.shopify_customer_id, ${nameColumn}, o.email, o.phone
+       FROM shopify_orders o
+       WHERE o.friend_id IS NULL AND o.cancelled_at IS NULL
+         AND (SELECT COUNT(DISTINCT lp.friend_id) FROM loyalty_points lp
+              WHERE lp.shopify_customer_id = o.shopify_customer_id) BETWEEN 1 AND 2
+       ORDER BY o.processed_at DESC LIMIT ?`,
+  ).bind(limit).all<ShopifyOrderForMatch>();
+  const results: Array<{ shopify_order_id: string; customer_name: string | null; friend_name: string | null; matched_by: string }> = [];
+  let matched = 0, skipped = 0, errors = 0;
+  for (const order of rows.results) {
+    try {
+      const candidate = await matchShopifyOrderToFriend(db, order);
+      if (!candidate) { skipped++; continue; }
+      if (await applyMatch(db, order.shopify_order_id, candidate.id, order.shopify_customer_id)) {
+        matched++;
+        results.push({ shopify_order_id: order.shopify_order_id, customer_name: order.customer_name,
+          friend_name: candidate.displayName, matched_by: candidate.matchedBy });
+      } else { skipped++; }
+    } catch { errors++; }
+  }
+  return { totalUnmatchedOrders: rows.results.length, matched, skipped, errors, results };
+}
+
 export async function extractNamesFromPayload(db:D1Database):Promise<{scanned:number;updated:number;errors:number}>{let u=0,er=0,sc=0,of=0;const B=500;while(true){let rows:{shopify_order_id:string;raw_payload:string|null}[];try{const r=await db.prepare("SELECT shopify_order_id, raw_payload FROM shopify_orders WHERE customer_name IS NULL AND raw_payload IS NOT NULL ORDER BY shopify_order_id LIMIT ? OFFSET ?").bind(B,of).all<{shopify_order_id:string;raw_payload:string|null}>();rows=r.results}catch{return{scanned:0,updated:0,errors:0}}if(rows.length===0)break;sc+=rows.length;for(const row of rows){try{const p=JSON.parse(row.raw_payload||'{}');let name:string|null=null;const ba=p.billing_address||p.billingAddress;if(ba?.name&&typeof ba.name==='string'&&ba.name.trim()){name=ba.name.trim()}else{const cu=p.customer;if(cu){const f=cu.first_name||cu.firstName||'';const l=cu.last_name||cu.lastName||'';const full=`${l} ${f}`.trim();if(full)name=full}}if(name){await db.prepare("UPDATE shopify_orders SET customer_name = ? WHERE shopify_order_id = ?").bind(name,row.shopify_order_id).run();u++}}catch{er++}}of+=B}return{scanned:sc,updated:u,errors:er}}
+

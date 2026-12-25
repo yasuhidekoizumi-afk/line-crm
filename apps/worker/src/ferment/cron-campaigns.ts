@@ -38,7 +38,9 @@ export async function processScheduledEmailCampaigns(env: FermentBindings): Prom
       await executeCampaign(campaign.campaign_id, env);
     } catch (err) {
       console.error(`[FERMENT] キャンペーン配信エラー: ${campaign.campaign_id}`, err);
-      await updateEmailCampaign(env.DB, campaign.campaign_id, { status: 'failed' });
+      // 送信権を取得済みの別ワーカーの状態や送信結果が不明な処理を上書きしない。
+      await env.DB.prepare("UPDATE email_campaigns SET status = 'failed' WHERE campaign_id = ? AND status = 'scheduled'")
+        .bind(campaign.campaign_id).run();
 
       if (env.SLACK_WEBHOOK_URL) {
         await notifySlack({

@@ -1,70 +1,17 @@
-# 安全策: ローカルから `wrangler deploy` を実行しても本番Workerを上書きしない。
-# 本番名 `oryzae-line-crm` は、main限定のGitHub Actionsが --name で明示する。
-name = "oryzae-line-crm-local"
+# Safe default: local synthetic validation only. This UUID is a placeholder,
+# not a remotely provisioned D1 database. No real integration keys or IDs.
+# Production CI installs its privately configured wrangler.json at build time.
+name = "crm-local-validation"
 main = "src/index.ts"
 compatibility_date = "2024-12-01"
-workers_dev = true
-account_id = "6e03cc31dd3bb7aaf902ad5d610ed0d4"
+workers_dev = false
+preview_urls = false
 
-# Static assets (LIFF pages) served by Workers Assets
-# SPA fallback ensures all non-API paths serve index.html
 [assets]
 directory = "../web/out"
 not_found_handling = "single-page-application"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "oryzae-line-crm"
-database_id = "e47571b1-cd3f-4791-9040-2c2e55034ed8"
-
-# R2: AI 生成画像・既存画像アップロード用
-# 事前に Cloudflare ダッシュボードか `wrangler r2 bucket create oryzae-line-crm-images` で作成必要
-[[r2_buckets]]
-binding = "IMAGES"
-bucket_name = "oryzae-line-crm-images"
-
-# cronは本番Workerだけに必要。GitHub Actionsの本番デプロイ時に明示する。
-# このローカル安全用設定にcronを置くと、本番DBに対して予約処理が二重起動する。
-
-[vars]
-SHOPIFY_SHOP_DOMAIN = "yasuhide-koizumi.myshopify.com"
-# SHOPIFY_ADMIN_TOKEN は wrangler secret put SHOPIFY_ADMIN_TOKEN で設定すること
-
-# FERMENT: 送信元アドレス設定（秘匿不要）
-FERMENT_FROM_EMAIL_JP = "hello@mail.oryzae.site"
-FERMENT_FROM_EMAIL_US = "hello@mail.oryzae.site"
-FERMENT_FROM_NAME_JP = "オリゼ"
-FERMENT_FROM_NAME_US = "ORYZAE"
-FERMENT_UNSUBSCRIBE_BASE_URL = "https://oryzae-line-crm.oryzae.workers.dev/email/unsubscribe"
-
-# CS: Gmail 送信元アドレス（Gmail API で impersonate 可能な実ユーザー）
-# support@oryzae.site はエイリアス（実体無し）のため、実ユーザーを指定する。
-# Reply-To ヘッダーで support@ を表示し、顧客が返信するとこのアドレスに届く。
-# 未設定時は yasuhide.koizumi@oryzae.site にフォールバック。
-CS_GMAIL_SENDER_EMAIL = ""
-
-# FERMENT シークレット（要 wrangler secret put コマンドで設定）
-# wrangler secret put RESEND_API_KEY
-# wrangler secret put RESEND_WEBHOOK_SECRET
-# wrangler secret put ANTHROPIC_API_KEY
-# wrangler secret put GEMINI_API_KEY
-# wrangler secret put SLACK_WEBHOOK_URL
-# ギフティングの新規インフルエンサー登録通知専用
-# wrangler secret put GIFTING_SLACK_WEBHOOK_URL
-# wrangler secret put FERMENT_SHOPIFY_WEBHOOK_SECRET
-# wrangler secret put FERMENT_HMAC_SECRET
-
-# CS Phase 1: vars
-GCP_PUBSUB_TOPIC = "projects/oryzae/topics/cs-gmail-inbound"
-CS_SLACK_CHANNEL_ID = "C02ET1YNMRQ"
-CS_FAQ_SHEET_RANGE = "FAQ!A2:F1000"
-
-# CS Phase 1: シークレット（要 wrangler secret put）
-# wrangler secret put GCP_SERVICE_ACCOUNT_JSON < ~/Downloads/oryzae-secrets/cs-harness-key.json
-# wrangler secret put SLACK_BOT_TOKEN
-# wrangler secret put CS_FAQ_SHEET_ID
-# LINE AI Chatbot: Gemini 3.6 Flash API Key（既存のcs-triage.ts用GEMINI_API_KEYと共用）
-# wrangler secret put GEMINI_API_KEY
-# CS Phase 1: LINE受信のAIトリアージ（下書き生成のみ。送信は必ず人間承認）
-# 有効化するときは [vars] か secret に CS_LINE_TRIAGE_ENABLED = "true" を追加する。
-# webhook側の LINE_AI_AUTOREPLY_ENABLED（即返信）とは別系統で、二重返信はしない。
+database_name = "crm-validation-synthetic"
+database_id = "00000000-0000-4000-8000-000000000001"

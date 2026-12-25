@@ -343,12 +343,14 @@ export async function resolveBroadcastLineClient(
   defaultAccessToken: string,
   broadcast: Pick<Broadcast, 'id' | 'line_account_id'>,
 ): Promise<LineClient> {
-  if (!broadcast.line_account_id) return new LineClientImpl(defaultAccessToken);
-
-  const account = await getLineAccountById(db, broadcast.line_account_id).catch(() => null);
-  if (!account?.channel_access_token) {
-    console.warn(`Broadcast ${broadcast.id} has missing line_account_id token; falling back to default token`);
+  if (!broadcast.line_account_id) {
+    if (!defaultAccessToken) throw new Error("Default LINE account token not configured");
     return new LineClientImpl(defaultAccessToken);
+  }
+
+  const account = await getLineAccountById(db, broadcast.line_account_id);
+  if (!account?.is_active || !account.channel_access_token) {
+    throw new Error(`Broadcast ${broadcast.id}: LINE account inactive or token unavailable`);
   }
 
   return new LineClientImpl(account.channel_access_token);

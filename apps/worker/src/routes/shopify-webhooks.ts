@@ -17,6 +17,7 @@ import { saveOrderMetafields, saveCustomerMetafields } from '../services/shopify
 import { persistShopifyOrder, type ShopifyOrderPayload } from '../services/shopify-orders.js';
 import { refundUnusedPointCode, findPendingCodeByFriendId, markPointCodeUsedByFriendId } from '../services/loyalty-code-refund.js';
 import { getShopifyAdminToken } from '../utils/shopify-token.js';
+import { reverseCancelledOrderPoints } from '../services/loyalty-cancellation.js';
 import { verifyShopifyHmac } from '../ferment/routes/phase2.js';
 import type { Env } from '../index.js';
 
@@ -484,42 +485,11 @@ shopifyWebhooks.post('/api/shopify/webhooks/orders-cancelled', async (c) => {
   }
   const orderId = String(order.id);
 
-  const awardTx = await c.env.DB
-    .prepare(`SELECT id, friend_id, points FROM loyalty_transactions WHERE order_id = ? AND type = 'award' ORDER BY created_at DESC LIMIT 1`)
-    .bind(orderId)
-    .first<{ id: string; friend_id: string; points: number }>();
-  if (!awardTx) return c.json({ success: true, data: { skipped: true, reason: 'no_award_tx' } });
-
-  const already = await c.env.DB
-    .prepare(`SELECT 1 FROM loyalty_transactions WHERE order_id = ? AND type = 'adjust' AND reason LIKE '%キャンセル%' LIMIT 1`)
-    .bind(orderId)
-    .first();
-  if (already) return c.json({ success: true, data: { skipped: true, reason: 'already_refunded' } });
-
-  const current = await getLoyaltyPoint(c.env.DB, awardTx.friend_id);
-  if (!current) return c.json({ success: true, data: { skipped: true, reason: 'no_loyalty_point' } });
-
-  const newBalance = current.balance - awardTx.points;
-  const newTotalSpent = current.total_spent; // 総購入額はそのまま（保守的）
-  const newRank = determineRank(newTotalSpent);
-
-  await upsertLoyaltyPoint(c.env.DB, awardTx.friend_id, {
-    balance: newBalance,
-    totalSpent: newTotalSpent,
-    rank: newRank,
-    shopifyCustomerId: current.shopify_customer_id ?? undefined,
-  });
-
-  await addLoyaltyTransaction(c.env.DB, {
-    friendId: awardTx.friend_id,
-    type: 'adjust',
-    points: -awardTx.points,
-    balanceAfter: newBalance + (current.limited_balance ?? 0),
-    reason: `注文キャンセルによるポイント返還（注文#${orderId}）`,
-    orderId,
-  });
-
-  return c.json({ success: true, data: { refundedPoints: awardTx.points, balance: newBalance } });
+  const result = await reverseCancelledOrderPoints(c.env.DB, orderId);
+  if (result.status === 'requires_review') {
+    console.warn('[shopify-webhooks] cancellation points await review', orderId);
+  }
+  return c.json({ success: true, data: result });
 });
 
 // POST /api/shopify/webhooks/orders-fulfilled — Shopify 注文発送(履行)Webhook

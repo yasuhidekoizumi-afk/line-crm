@@ -394,7 +394,7 @@ export default function RemindersPage() {
                                 : 'bg-purple-100 text-purple-700'
                             }`}
                           >
-                            {stat.status === 'active' ? 'PENDING' : stat.status.toUpperCase()} {stat.count}
+                            {stat.status === 'active' ? 'PENDING' : stat.status === 'held' ? '確認待ち' : stat.status.toUpperCase()} {stat.count}
                           </span>
                         ))}
                       </div>

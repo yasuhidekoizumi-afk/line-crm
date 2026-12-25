@@ -55,6 +55,8 @@ emailCampaignRoutes.get('/campaigns/:id', async (c) => {
 
 // 作成
 emailCampaignRoutes.post('/campaigns', async (c) => {
+  const staff = c.get('staff');
+  if (!staff || !['owner', 'admin'].includes(staff.role)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   try {
     const body = await c.req.json<{
       name: string;
@@ -109,6 +111,8 @@ emailCampaignRoutes.post('/campaigns', async (c) => {
 
 // 更新
 emailCampaignRoutes.put('/campaigns/:id', async (c) => {
+  const staff = c.get('staff');
+  if (!staff || !['owner', 'admin'].includes(staff.role)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   try {
     const id = c.req.param('id');
     const existing = await getEmailCampaignById(c.env.DB, id);
@@ -130,6 +134,8 @@ emailCampaignRoutes.put('/campaigns/:id', async (c) => {
 
 // 削除
 emailCampaignRoutes.delete('/campaigns/:id', async (c) => {
+  const staff = c.get('staff');
+  if (!staff || !['owner', 'admin'].includes(staff.role)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   try {
     const id = c.req.param('id');
     const existing = await getEmailCampaignById(c.env.DB, id);
@@ -148,11 +154,14 @@ emailCampaignRoutes.delete('/campaigns/:id', async (c) => {
 
 // 予約配信
 emailCampaignRoutes.post('/campaigns/:id/schedule', async (c) => {
+  const staff = c.get('staff');
+  if (!staff || !['owner', 'admin'].includes(staff.role)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   try {
     const id = c.req.param('id');
     const existing = await getEmailCampaignById(c.env.DB, id);
     if (!existing) return c.json({ success: false, error: 'Not found' }, 404);
 
+    if (!['draft', 'scheduled'].includes(existing.status)) return c.json({ success: false, error: 'このキャンペーンは予約できません' }, 409);
     const body = await c.req.json<{ scheduled_at: string }>();
     if (!body.scheduled_at) {
       return c.json({ success: false, error: 'scheduled_at は必須です' }, 400);
@@ -171,11 +180,14 @@ emailCampaignRoutes.post('/campaigns/:id/schedule', async (c) => {
 
 // 即時配信
 emailCampaignRoutes.post('/campaigns/:id/send', async (c) => {
+  const staff = c.get('staff');
+  if (!staff || !['owner', 'admin'].includes(staff.role)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   try {
     const id = c.req.param('id');
     const existing = await getEmailCampaignById(c.env.DB, id);
     if (!existing) return c.json({ success: false, error: 'Not found' }, 404);
 
+    if (!['draft', 'scheduled'].includes(existing.status)) return c.json({ success: false, error: 'このキャンペーンは送信できません' }, 409);
     if (!existing.template_id) {
       return c.json({ success: false, error: 'テンプレートが未設定です' }, 400);
     }
@@ -207,6 +219,8 @@ emailCampaignRoutes.post('/campaigns/:id/send', async (c) => {
 
 // キャンセル
 emailCampaignRoutes.post('/campaigns/:id/cancel', async (c) => {
+  const staff = c.get('staff');
+  if (!staff || !['owner', 'admin'].includes(staff.role)) return c.json({ success: false, error: '管理者権限が必要です' }, 403);
   try {
     const id = c.req.param('id');
     const existing = await getEmailCampaignById(c.env.DB, id);

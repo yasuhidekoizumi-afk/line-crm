@@ -1,3 +1,4 @@
+import { authorizeConfigRoute } from '../middleware/account-access.js';
 import { Hono } from 'hono';
 import {
   getScenarios,
@@ -71,6 +72,8 @@ function serializeFriendScenario(row: DbFriendScenario) {
 // GET /api/scenarios - list all
 scenarios.get('/api/scenarios', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'scenarios');
+    if (denied) return denied;
     const lineAccountId = c.req.query('lineAccountId');
     let items: DbScenarioWithStepCount[];
     if (lineAccountId) {
@@ -105,6 +108,8 @@ scenarios.get('/api/scenarios', async (c) => {
 // GET /api/scenarios/:id - get with steps
 scenarios.get('/api/scenarios/:id', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'scenarios');
+    if (denied) return denied;
     const id = c.req.param('id');
     const scenario = await getScenarioById(c.env.DB, id);
 
@@ -128,6 +133,8 @@ scenarios.get('/api/scenarios/:id', async (c) => {
 // POST /api/scenarios - create
 scenarios.post('/api/scenarios', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'scenarios');
+    if (denied) return denied;
     const body = await c.req.json<{
       name: string;
       description?: string | null;
@@ -170,6 +177,8 @@ scenarios.post('/api/scenarios', async (c) => {
 // PUT /api/scenarios/:id - update (accepts camelCase fields from clients)
 scenarios.put('/api/scenarios/:id', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'scenarios');
+    if (denied) return denied;
     const id = c.req.param('id');
     const body = await c.req.json<{
       name?: string;
@@ -201,6 +210,8 @@ scenarios.put('/api/scenarios/:id', async (c) => {
 // DELETE /api/scenarios/:id - delete
 scenarios.delete('/api/scenarios/:id', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'scenarios');
+    if (denied) return denied;
     const id = c.req.param('id');
     await deleteScenario(c.env.DB, id);
     return c.json({ success: true, data: null });
@@ -213,6 +224,8 @@ scenarios.delete('/api/scenarios/:id', async (c) => {
 // POST /api/scenarios/:id/steps - add step
 scenarios.post('/api/scenarios/:id/steps', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'scenarios');
+    if (denied) return denied;
     const scenarioId = c.req.param('id');
     const body = await c.req.json<{
       stepOrder: number;
@@ -252,6 +265,8 @@ scenarios.post('/api/scenarios/:id/steps', async (c) => {
 // PUT /api/scenarios/:id/steps/:stepId - update step (accepts camelCase)
 scenarios.put('/api/scenarios/:id/steps/:stepId', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'scenarios');
+    if (denied) return denied;
     const stepId = c.req.param('stepId');
     const body = await c.req.json<{
       stepOrder?: number;
@@ -287,6 +302,8 @@ scenarios.put('/api/scenarios/:id/steps/:stepId', async (c) => {
 // DELETE /api/scenarios/:id/steps/:stepId - delete step
 scenarios.delete('/api/scenarios/:id/steps/:stepId', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'scenarios');
+    if (denied) return denied;
     const stepId = c.req.param('stepId');
     await deleteScenarioStep(c.env.DB, stepId);
     return c.json({ success: true, data: null });
@@ -299,6 +316,8 @@ scenarios.delete('/api/scenarios/:id/steps/:stepId', async (c) => {
 // POST /api/scenarios/:id/enroll/:friendId - manually enroll friend
 scenarios.post('/api/scenarios/:id/enroll/:friendId', async (c) => {
   try {
+    const denied = await authorizeConfigRoute(c, 'scenarios');
+    if (denied) return denied;
     const scenarioId = c.req.param('id');
     const friendId = c.req.param('friendId');
     const db = c.env.DB;

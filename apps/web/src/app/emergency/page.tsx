@@ -17,12 +17,8 @@ interface EmergencyAction {
 
 const emergencyPrompts = [
   {
-    title: '緊急: 全配信を停止するプロンプト',
-    prompt: `LINE CRM の全配信を即時停止してください。
-1. broadcasts の status が scheduled のものを全て draft に変更
-2. scenarios の isActive を全て false に変更
-3. automations の isActive を全て false に変更
-完了後、停止した件数を報告してください。`,
+    title: '緊急: LINE予約配信を停止するプロンプト',
+    prompt: `管理者権限で緊急停止を実行し、LINEの予約配信を一時停止してください。既存予約は変更しないでください。停止状態と対象範囲を確認して報告してください。`,
   },
   {
     title: '緊急: アカウント移行プロンプト',
@@ -39,8 +35,14 @@ export default function EmergencyPage() {
   const [actions, setActions] = useState<EmergencyAction[]>([
     {
       id: 'stop-broadcasts',
-      label: '全配信停止',
-      description: 'スケジュール済みの一斉配信を全て下書きに戻します',
+      label: '予約LINE配信を一時停止',
+      description: '一斉配信・定期ステップ・リマインダの新規送信開始を停止します。予約は保持します。送信中の処理、手動チャット、メールは対象外です。',
+      status: 'idle',
+    },
+    {
+      id: 'resume-broadcasts',
+      label: '予約LINE配信を再開',
+      description: '停止を解除します。期限を過ぎた予約や定期配信が直後に開始される可能性があるため、配信内容と対象を確認してから実行してください。',
       status: 'idle',
     },
     {
@@ -86,15 +88,20 @@ export default function EmergencyPage() {
 
       try {
         if (id === 'stop-broadcasts') {
-          await api.emergency.stopBroadcasts()
+          const result = await api.emergency.stopBroadcasts()
+          if (!result.success) throw new Error('停止できませんでした')
+          await refreshEmergencyStatus()
+        } else if (id === 'resume-broadcasts') {
+          const result = await api.emergency.resumeBroadcasts(true)
+          if (!result.success) throw new Error('再開できませんでした')
           await refreshEmergencyStatus()
         } else if (id === 'stop-scenarios') {
           const res = await api.scenarios.list()
-          if (res.success) {
-            const active = res.data.filter((s) => s.isActive)
-            await Promise.allSettled(
-              active.map((s) => api.scenarios.update(s.id, { isActive: false }))
-            )
+          if (!res.success) throw new Error('取得できませんでした')
+          const active = res.data.filter((s) => s.isActive)
+          const results = await Promise.allSettled(active.map((s) => api.scenarios.update(s.id, { isActive: false })))
+          if (results.some((r) => r.status === 'rejected' || (r.status === 'fulfilled' && !r.value.success))) {
+            throw new Error('一部のシナリオを停止できませんでした')
           }
         } else if (id === 'switch-account') {
           window.location.href = '/health'
@@ -159,11 +166,11 @@ export default function EmergencyPage() {
         </div>
       </div>
 
-      <div className="mb-6 grid grid-cols-1 sm:grid-cols-4 gap-3">
+      <div className="mb-6 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-white rounded-lg border border-gray-200 p-4">
           <p className="text-xs text-gray-500">配信停止</p>
           <p className={`mt-1 text-lg font-bold ${emergencyStatus?.paused ? 'text-red-600' : 'text-green-600'}`}>
-            {emergencyStatus?.paused ? '停止中' : '通常'}
+            {emergencyStatus === null ? '取得未確認' : emergencyStatus.paused ? '停止中' : '通常'}
           </p>
         </div>
         <div className="bg-white rounded-lg border border-gray-200 p-4">
@@ -180,6 +187,26 @@ export default function EmergencyPage() {
           <p className="text-xs text-gray-500">予約中の配信</p>
           <p className="mt-1 text-lg font-bold text-gray-900">{emergencyStatus?.scheduledBroadcasts ?? '-'}</p>
         </div>
+        <div className="bg-white rounded-lg border border-gray-200 p-4">
+          <p className="text-xs text-gray-500">期限超過・日時不明の予約</p>
+          <p className="mt-1 text-lg font-bold text-gray-900">{emergencyStatus?.dueOrInvalidBroadcasts ?? '-'}</p>
+        </div>
+        <div className="bg-white rounded-lg border border-gray-200 p-4">
+          <p className="text-xs text-gray-500">停止中のシナリオ登録</p>
+          <p className="mt-1 text-lg font-bold text-gray-900">{emergencyStatus?.pausedScenarioEnrollments ?? '-'}</p>
+        </div>
+        <div className="bg-white rounded-lg border border-gray-200 p-4">
+          <p className="text-xs text-gray-500">リマインダ送信確認待ち</p>
+          <p className="mt-1 text-lg font-bold text-gray-900">{emergencyStatus?.reminderDeliveriesAwaitingReview ?? '-'}</p>
+        </div>
+      </div>
+
+      <div className="mb-6 rounded-lg border border-gray-200 bg-white p-4">
+        <p className="text-xs text-gray-500">注文取消ポイント・確認待ち</p>
+        <p className="mt-1 text-lg font-bold text-gray-900">{emergencyStatus?.pointCancellationReviews ?? '-'}</p>
+        {emergencyStatus?.legacyPointRollbackBlocked === true && (
+          <p className="mt-2 text-sm font-medium text-red-700">旧版への切り戻しは禁止。確認待ちの注文を照合し、安全な修正版で復旧してください。</p>
+        )}
       </div>
 
       {/* Action cards */}
@@ -201,13 +228,13 @@ export default function EmergencyPage() {
 
             {action.status === 'confirming' ? (
               <div className="space-y-2">
-                <p className="text-xs font-medium text-red-700">本当に実行しますか？</p>
+                <p className="text-xs font-medium text-red-700">{action.id === 'resume-broadcasts' ? '予約一覧・定期配信を確認しましたか？期限超過の配信が直後に始まる可能性があります。' : '本当に実行しますか？'}</p>
                 <div className="flex gap-2">
                   <button
                     onClick={() => handleAction(action.id)}
                     className="flex-1 px-3 py-2 min-h-[44px] text-sm font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors"
                   >
-                    実行
+                    {action.id === 'resume-broadcasts' ? '確認済み・再開' : '実行'}
                   </button>
                   <button
                     onClick={() => handleCancel(action.id)}
@@ -220,7 +247,7 @@ export default function EmergencyPage() {
             ) : (
               <button
                 onClick={() => handleAction(action.id)}
-                disabled={action.status === 'executing'}
+                disabled={action.status === 'executing' || (action.id === 'resume-broadcasts' && emergencyStatus?.paused !== true)}
                 className="w-full px-3 py-2 min-h-[44px] text-sm font-medium text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg transition-colors"
               >
                 {action.status === 'executing' ? '実行中...' : action.label}

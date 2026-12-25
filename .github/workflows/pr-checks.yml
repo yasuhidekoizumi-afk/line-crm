@@ -59,18 +59,49 @@ jobs:
       - name: Shopify authenticated LINE link tests
         run: node --experimental-strip-types --test apps/worker/tests/shopify-link-start.test.ts
 
+      - name: Shopify identity matching regression tests
+        run: node --experimental-strip-types --test apps/worker/tests/shopify-matching-safety.test.mjs
+
+      - name: Account-scoped delivery regression tests
+        run: node --experimental-strip-types --test apps/worker/tests/delivery-account-safety.test.mjs
+
+      - name: Previous-version reminder rollback safety
+        run: node --experimental-strip-types --test apps/worker/tests/reminder-rollback-lab.test.mjs
+
+      - name: Marketing consent, cancellation, identity and access regression tests
+        run: node --experimental-strip-types --test apps/worker/tests/marketing-consent.test.mjs apps/worker/tests/loyalty-cancellation.test.mjs apps/worker/tests/account-access-safety.test.mjs apps/worker/tests/shopify-identity.test.mjs apps/worker/tests/ferment-flow-safety.test.mjs
+
+      - name: Maintenance-window fail-closed regression tests
+        run: node --test apps/worker/tests/maintenance-window.test.mjs
+
       - name: Worker build
         run: pnpm --filter worker build
         env:
-          VITE_LIFF_ID: ${{ vars.VITE_LIFF_ID || 'dummy-liff-id' }}
-          VITE_BOT_BASIC_ID: ${{ vars.VITE_BOT_BASIC_ID || '@dummy' }}
-          VITE_CALENDAR_CONNECTION_ID: ${{ vars.VITE_CALENDAR_CONNECTION_ID || 'dummy-calendar-connection' }}
+          VITE_LIFF_ID: dummy-liff-id
+          VITE_BOT_BASIC_ID: '@dummy'
+          VITE_CALENDAR_CONNECTION_ID: dummy-calendar-connection
+
+      - name: Verify isolated Worker build target
+        run: node apps/worker/scripts/verify-worker-target.mjs validation
+
+      - name: Local D1 and built Worker safety smoke test
+        run: node apps/worker/scripts/local-safety-smoke.mjs
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+
+      - name: Rehearse paused production build shape with fake settings
+        run: node apps/worker/scripts/rehearse-paused-release-build.mjs
+        env:
+          VITE_LIFF_ID: dummy-liff-id
+          VITE_BOT_BASIC_ID: '@dummy'
+          VITE_CALENDAR_CONNECTION_ID: dummy-calendar-connection
+          WRANGLER_SEND_METRICS: 'false'
 
       - name: Web build
         run: pnpm --filter web build
         env:
-          NEXT_PUBLIC_API_URL: 'https://oryzae-line-crm.oryzae.workers.dev'
-          NEXT_PUBLIC_LIFF_ID: ${{ vars.NEXT_PUBLIC_LIFF_ID || 'dummy-liff-id' }}
+          NEXT_PUBLIC_API_URL: 'http://127.0.0.1:8799'
+          NEXT_PUBLIC_LIFF_ID: dummy-liff-id
           GITHUB_PAGES: 'true'
           CUSTOM_DOMAIN: 'true'
           NODE_OPTIONS: '--max-old-space-size=4096'

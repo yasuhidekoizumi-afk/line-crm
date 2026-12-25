@@ -1,9 +1,14 @@
 import { appendFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const VERSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHA = /^[0-9a-f]{40}$/i;
+export function versionFingerprint(version) {
+  if (!VERSION.test(version ?? '')) throw new Error('PREVIOUS_VERSION_REQUIRED');
+  return createHash('sha256').update(version.toLowerCase(), 'utf8').digest('hex');
+}
 export const ORIGINAL_CRONS = Object.freeze(['* * * * *', '0 * * * *', '0 0 * * *']);
 export const LEASE_SECONDS = 60 * 60;
 const WATCHDOG = 'scheduled-broadcast-watchdog.yml';
@@ -200,7 +205,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       await preflight(api, env.APPROVED_PREVIOUS_VERSION);
       const deadline = Math.floor(Date.now()/1000) + LEASE_SECONDS;
       require(env.GITHUB_OUTPUT, 'OUTPUT_UNAVAILABLE');
-      appendFileSync(env.GITHUB_OUTPUT, 'deadline=' + deadline + '\n');
+      appendFileSync(env.GITHUB_OUTPUT, 'deadline=' + deadline + '\nprevious_fingerprint=' + versionFingerprint(env.APPROVED_PREVIOUS_VERSION) + '\n');
       console.log('Baseline read-only verification passed.');
     } else {
       require(env.LEASE_INTENT === 'arm', 'LEASE_NOT_ARMED');

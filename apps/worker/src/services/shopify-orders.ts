@@ -12,6 +12,7 @@
 import { markPointCodeUsedByFriendId } from './loyalty-code-refund.js';
 import { consumeDirectPointReservationForOrder } from './direct-point-redemption.js';
 import { attributeEgiftPurchase } from './egift-attribution.js';
+import { resolveLinkedIds } from './shopify-identity.js';
 
 export interface ShopifyOrderPayload {
   id: number | string;
@@ -94,40 +95,6 @@ const toStr = (v: unknown): string | null => {
   return String(v);
 };
 
-async function resolveLinkedIds(
-  db: D1Database,
-  shopifyCustomerId: string | null,
-  email: string | null,
-): Promise<{ customer_id: string | null; friend_id: string | null }> {
-  if (!shopifyCustomerId && !email) return { customer_id: null, friend_id: null };
-  const emailLower = email ? email.toLowerCase() : null;
-  const rows = await db
-    .prepare(
-      `SELECT 'customer' AS kind, customer_id AS id FROM customers
-         WHERE (?1 IS NOT NULL AND (shopify_customer_id_jp = ?1 OR shopify_customer_id_us = ?1))
-            OR (?2 IS NOT NULL AND email = ?2)
-       UNION ALL
-       SELECT 'friend' AS kind, friend_id AS id FROM loyalty_points
-         WHERE ?1 IS NOT NULL AND shopify_customer_id = ?1
-       UNION ALL
-       SELECT 'friend' AS kind, f.id AS id FROM customers c
-         JOIN friends f ON f.line_user_id = c.line_user_id
-         WHERE c.line_user_id LIKE 'U%'
-           AND ((?1 IS NOT NULL AND (c.shopify_customer_id_jp = ?1 OR c.shopify_customer_id_us = ?1))
-                OR (?2 IS NOT NULL AND c.email = ?2))`,
-    )
-    .bind(shopifyCustomerId, emailLower)
-    .all<{ kind: string; id: string }>();
-
-  let customer_id: string | null = null;
-  let friend_id: string | null = null;
-  for (const r of rows.results ?? []) {
-    if (r.kind === 'customer' && !customer_id) customer_id = r.id;
-    if (r.kind === 'friend' && !friend_id) friend_id = r.id;
-  }
-  return { customer_id, friend_id };
-}
-
 /**
  * 顧客名を Shopify ペイロードから抽出
  * 優先順位: billing_address.name > customer.last_name + customer.first_name
@@ -177,12 +144,12 @@ export async function persistShopifyOrder(
   const phone = order.phone ?? order.customer?.phone ?? order.billing_address?.phone ?? null;
   const customerName = extractCustomerName(order);
 
-  const { customer_id, friend_id } = await resolveLinkedIds(db, shopifyCustomerId, email);
+  const { customer_id, friend_id } = await resolveLinkedIds(db, shopifyCustomerId);
 
   const existing = await db
-    .prepare(`SELECT shopify_order_id, customer_name FROM shopify_orders WHERE shopify_order_id = ? LIMIT 1`)
+    .prepare(`SELECT shopify_order_id, customer_name, friend_id FROM shopify_orders WHERE shopify_order_id = ? LIMIT 1`)
     .bind(shopifyOrderId)
-    .first<{ shopify_order_id: string; customer_name: string | null }>();
+    .first<{ shopify_order_id: string; customer_name: string | null; friend_id: string | null }>();
 
   const totalShipping = toNum(order.total_shipping_price_set?.shop_money?.amount) ?? null;
   const processedAt = order.processed_at ?? order.created_at ?? new Date().toISOString();
@@ -205,8 +172,8 @@ export async function persistShopifyOrder(
        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(shopify_order_id) DO UPDATE SET
          shopify_order_number  = excluded.shopify_order_number,
-         customer_id           = COALESCE(excluded.customer_id, shopify_orders.customer_id),
-         friend_id             = COALESCE(excluded.friend_id, shopify_orders.friend_id),
+         customer_id           = COALESCE(shopify_orders.customer_id, excluded.customer_id),
+         friend_id             = COALESCE(shopify_orders.friend_id, excluded.friend_id),
          shopify_customer_id   = excluded.shopify_customer_id,
          email                 = excluded.email,
          phone                 = excluded.phone,
@@ -301,16 +268,18 @@ export async function persistShopifyOrder(
   }
 
   const pointCodes = extractPointDiscountCodes(order);
-  if (friend_id && pointCodes.length > 0) {
+  // 既存紐付けと新しい候補が相違する注文は人による確認までポイントを触らない。
+  const agreedFriendId = existing?.friend_id && existing.friend_id !== friend_id ? null : friend_id;
+  if (agreedFriendId && pointCodes.length > 0) {
     for (const code of pointCodes) {
       const direct = await consumeDirectPointReservationForOrder(
         { DB: db },
-        { friendId: friend_id, shopifyCustomerId, orderId: shopifyOrderId, code },
+        { friendId: agreedFriendId, shopifyCustomerId, orderId: shopifyOrderId, code },
       );
       // 既存の割引コード利用は従来通り履歴を利用済みにする。
       // 新フローの予約は注文確定時にポイントを減算するため、二重で触らない。
       if (!direct.consumed) {
-        await markPointCodeUsedByFriendId(db, friend_id, code);
+        await markPointCodeUsedByFriendId(db, agreedFriendId, code);
       }
     }
   }
@@ -320,7 +289,7 @@ export async function persistShopifyOrder(
   await attributeEgiftPurchase(db, {
     shopifyOrderId,
     shopifyCustomerId,
-    friendId: friend_id,
+    friendId: agreedFriendId,
     email,
     orderTotal: toNum(order.total_price) ?? 0,
     purchasedAt: processedAt,
@@ -330,7 +299,7 @@ export async function persistShopifyOrder(
   return {
     shopifyOrderId,
     customerId: customer_id,
-    friendId: friend_id,
+    friendId: agreedFriendId,
     customerName: effectiveName,
     inserted: !existing,
     itemCount: items.length,
