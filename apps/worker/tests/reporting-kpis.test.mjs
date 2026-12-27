@@ -54,13 +54,13 @@ function dbFixture(){
     CREATE TABLE friends(id TEXT,line_user_id TEXT,line_account_id TEXT);
     CREATE TABLE loyalty_points(shopify_customer_id TEXT,friend_id TEXT);
     CREATE TABLE customer_links(shopify_customer_id TEXT,line_friend_id TEXT);
-    CREATE TABLE shopify_orders(shopify_order_id TEXT PRIMARY KEY,shopify_customer_id TEXT,friend_id TEXT,processed_at TEXT,currency TEXT,cancelled_at TEXT,financial_status TEXT,total_price REAL,subtotal_price REAL,total_discounts REAL,raw_payload TEXT,shop_domain TEXT);
+    CREATE TABLE shopify_orders(shopify_order_id TEXT PRIMARY KEY,shopify_customer_id TEXT,friend_id TEXT,processed_at TEXT,currency TEXT,cancelled_at TEXT,financial_status TEXT,total_price REAL,subtotal_price REAL,total_discounts REAL,raw_payload TEXT,shop_domain TEXT,customer_id TEXT);
   `);
   return db;
 }
 function insertOrder(db,id,sid,friend,patch={}){
   const o=makeOrder(id,patch);
-  db.prepare('INSERT INTO shopify_orders VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(String(id),sid,friend,o.processed_at,o.currency,o.cancelled_at,o.financial_status,Number(o.total_price),Number(o.subtotal_price),Number(o.total_discounts),JSON.stringify({test:o.test}),patch.shop_domain??'yasuhide-koizumi.myshopify.com');
+  db.prepare('INSERT INTO shopify_orders VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(String(id),sid,friend,o.processed_at,o.currency,o.cancelled_at,o.financial_status,Number(o.total_price),Number(o.subtotal_price),Number(o.total_discounts),JSON.stringify({test:o.test}),patch.shop_domain??'yasuhide-koizumi.myshopify.com',patch.customer_id??null);
 }
 test('D1 snapshot uses identical JST boundaries and amounts',()=>{
   const db=dbFixture();
@@ -114,5 +114,8 @@ test('KPI bar uses confirmed amount divided by total, rejects other shop orders 
   db.prepare('INSERT INTO customers VALUES(?,?,?,?)').run('foreign',null,'11',null);
   const r2=db.prepare(kpiBarSql(w.sql)).get('2026-12-22','2026-12-21','2026-12-21','2026-12-14','2026-12-01','2026-11-01','2026-09-24',...w.binds);
   assert.equal(r2.month_line_revenue,0);
+  db.exec("DELETE FROM customers; UPDATE shopify_orders SET customer_id='wrong' WHERE shopify_order_id='1'");
+  const r3=db.prepare(kpiBarSql(w.sql)).get('2026-12-22','2026-12-21','2026-12-21','2026-12-14','2026-12-01','2026-11-01','2026-09-24',...w.binds);
+  assert.equal(r3.month_line_revenue,0);
   db.close();
 });

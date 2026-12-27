@@ -36,6 +36,7 @@ export const reportingIdentityCtes = (orderPredicate: string) => `
       CASE
         WHEN COALESCE(o.shopify_customer_id,'')='' THEN 'no_shopify_id'
         WHEN foreign_ids.sid IS NOT NULL OR COALESCE(cc.n,0)>1 OR COALESCE(rc.n,0)>1 THEN 'ambiguous'
+        WHEN COALESCE(o.customer_id,'')<>'' AND NOT EXISTS(SELECT 1 FROM customer_ids ci WHERE ci.sid=o.shopify_customer_id AND ci.customer_id=o.customer_id) THEN 'conflict'
         WHEN COALESCE(fc.n,0)=0 THEN CASE WHEN o.friend_id IS NULL THEN 'no_evidence' ELSE 'conflict' END
         WHEN fc.n=1 AND fc.phn=1 THEN CASE WHEN o.friend_id IS NULL OR EXISTS(
           SELECT 1 FROM roles r WHERE r.sid=o.shopify_customer_id AND r.id=o.friend_id AND r.kind='placeholder')

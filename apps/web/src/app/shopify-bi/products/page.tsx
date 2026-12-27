@@ -136,12 +136,12 @@ export default function ProductsPage() {
                       const share = p.line_share_pct ?? 0
                       const tag =
                         share >= 70
-                          ? { label: 'リピート', color: 'bg-indigo-100 text-indigo-800' }
+                          ? { label: '連携比率 高', color: 'bg-indigo-100 text-indigo-800' }
                           : share >= 40
-                          ? { label: '中間', color: 'bg-yellow-100 text-yellow-800' }
+                          ? { label: '連携比率 中', color: 'bg-yellow-100 text-yellow-800' }
                           : share > 0
-                          ? { label: '新規流入', color: 'bg-orange-100 text-orange-800' }
-                          : { label: 'LINE未経由', color: 'bg-red-100 text-red-800' }
+                          ? { label: '連携比率 低', color: 'bg-orange-100 text-orange-800' }
+                          : { label: '確認済みなし', color: 'bg-red-100 text-red-800' }
                       return (
                         <tr key={i}>
                           <td className="px-3 py-2 max-w-xs">
@@ -187,27 +187,27 @@ export default function ProductsPage() {
               <div className="grid sm:grid-cols-4 gap-1">
                 <div>
                   <span className="inline-block px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">
-                    リピート
+                    連携比率 高
                   </span>{' '}
                   : 確認済み連携購入額比率 ≥70%
                 </div>
                 <div>
                   <span className="inline-block px-1.5 py-0.5 rounded bg-yellow-100 text-yellow-800">
-                    中間
+                    連携比率 中
                   </span>{' '}
                   : 40-69%
                 </div>
                 <div>
                   <span className="inline-block px-1.5 py-0.5 rounded bg-orange-100 text-orange-800">
-                    新規流入
+                    連携比率 低
                   </span>{' '}
-                  : 1-39%（広告・初回向け）
+                  : 1-39%
                 </div>
                 <div>
                   <span className="inline-block px-1.5 py-0.5 rounded bg-red-100 text-red-800">
-                    LINE未経由
+                    確認済みなし
                   </span>{' '}
-                  : 0%（連携機会喪失）
+                  : 0%（未確認・矛盾ありも含む）
                 </div>
               </div>
             </div>

@@ -274,22 +274,12 @@ export default function ShopifyBiTopPage() {
   }
 
   const handleRecompute = async () => {
-    if (!range) return
+    if (!range || loading || stats?.order_source !== 'shopify_live' || stats.d1_aggregate_comparison?.matched !== true) return
     setRecomputing(true)
+    const request = fetchingRef.current
     try {
       await fetchApi<{ success: boolean }>(`/api/customer-journey/recompute`, { method: 'POST' })
-      const cohortPs = new URLSearchParams()
-      if (range.fromMonth && range.toMonth) { cohortPs.set('from', range.fromMonth); cohortPs.set('to', range.toMonth) }
-      const ps = new URLSearchParams()
-      if (range.from && range.to) { ps.set('from', range.from); ps.set('to', range.to) }
-      const [overviewRes, funnelRes, cohortRes] = await Promise.allSettled([
-        fetchApi<{ success: boolean; data: LineOverview }>(`/api/customer-journey/line-overview?${ps}`),
-        fetchApi<{ success: boolean; data: FunnelRow[] }>(`/api/customer-journey/funnel?${ps}`),
-        fetchApi<{ success: boolean; data: CohortRow[] }>(`/api/customer-journey/cohort?${cohortPs}`),
-      ])
-      if (overviewRes.status === 'fulfilled' && overviewRes.value.success) setLineOverview(overviewRes.value.data)
-      if (funnelRes.status === 'fulfilled' && funnelRes.value.success) setFunnel(funnelRes.value.data)
-      if (cohortRes.status === 'fulfilled' && cohortRes.value.success) setCohort(cohortRes.value.data)
+      if (request === fetchingRef.current) await fetchAll()
     } catch (e) {
       setError(`再計算失敗: ${String(e)}`)
     } finally {
@@ -471,7 +461,7 @@ export default function ShopifyBiTopPage() {
             <p className="text-sm text-gray-500 mt-1">CRM活動 × Shopify購入 のアトリビューション。月次の経営判断起点。</p>
           </div>
           <div className="flex items-center gap-2">
-            <button onClick={handleRecompute} disabled={recomputing || !range}
+            <button onClick={handleRecompute} disabled={recomputing || loading || !range || isOrderSyncStale}
               className="px-3 py-1.5 text-sm rounded-md border border-gray-300 bg-white hover:bg-gray-50 disabled:opacity-50">
               {recomputing ? '再計算中…' : '🔄 再計算'}
             </button>
