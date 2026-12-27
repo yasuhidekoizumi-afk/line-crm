@@ -64,7 +64,7 @@ try {
   for (let i = 0; i < 60; i++) {
     if (worker.exitCode !== null) throw new Error('Local Worker stopped');
     try {
-      if ((await fetch(endpoint + '/openapi.json', { signal: AbortSignal.timeout(1000) })).ok) {
+      if ((await fetch(endpoint + '/openapi.json', { headers: {Connection:'close'}, signal: AbortSignal.timeout(1000) })).ok) {
         ready = true;
         break;
       }
@@ -72,8 +72,11 @@ try {
     await delay(500);
   }
   assert.ok(ready, 'local Worker did not start');
+  // Keep each synthetic HTTP request on a fresh connection: local Wrangler's
+  // proxy can lose reused connections and report misleading mid-request restarts.
+  // Do not retry any mutation or accept 503 responses.
   const request = async (path, method='GET', token, body) => {
-    const result = await fetch(endpoint + path, { method, headers: { ...(token ? {Authorization:'Bearer ' + token} : {}), ...(body ? {'Content-Type':'application/json'} : {}) }, ...(body ? {body:JSON.stringify(body)} : {}), signal: AbortSignal.timeout(10000) });
+    const result = await fetch(endpoint + path, { method, headers: { Connection:'close', ...(token ? {Authorization:'Bearer ' + token} : {}), ...(body ? {'Content-Type':'application/json'} : {}) }, ...(body ? {body:JSON.stringify(body)} : {}), signal: AbortSignal.timeout(10000) });
     const json = await result.json();
     return { status: result.status, ...json };
   };
@@ -147,7 +150,7 @@ try {
     const raw = JSON.stringify({id});
     const sig = valid ? createHmac('sha256',webhookSecret).update(raw).digest('base64') : 'invalid';
     const result = await fetch(endpoint+'/api/shopify/webhooks/orders-cancelled', {
-      method:'POST',headers:{'Content-Type':'application/json','X-Shopify-Hmac-Sha256':sig},body:raw,
+      method:'POST',headers:{Connection:'close','Content-Type':'application/json','X-Shopify-Hmac-Sha256':sig},body:raw,
       signal:AbortSignal.timeout(10000)
     });
     return { status: result.status, ...(await result.json()) };
