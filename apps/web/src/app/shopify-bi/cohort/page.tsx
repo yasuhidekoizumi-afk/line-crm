@@ -66,7 +66,7 @@ export default function CohortPage() {
             </Link>
             <h1 className="text-xl sm:text-2xl font-bold text-ink mt-1">📈 コホート分析</h1>
             <p className="text-sm text-gray-500">
-              月別 × LINE連携状態 のリピート率比較
+              旧集計の参考値（定義・個票の照合未完了）。現在のLINE連携は購入時点の連携や因果効果を証明しません。経営判断には使用しないでください。
             </p>
           </div>
           <div className="flex gap-2 items-end">
@@ -250,3 +250,4 @@ export default function CohortPage() {
     </div>
   )
 }
+

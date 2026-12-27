@@ -14,7 +14,7 @@
  *   5. Shopify Emailキャンペーン (Admin API経由)
  */
 
-import { useEffect, useCallback, useState } from 'react'
+import { useEffect, useCallback, useState, useRef } from 'react'
 import { fetchApi } from '@/lib/api'
 import Header from '@/components/layout/header'
 import { confirmDialog } from '@/components/ui/confirm-provider'
@@ -25,11 +25,15 @@ interface Summary {
   period: { start: string; end: string }
   orderCount: number
   grossSales: number
-  netSales: number
+  netSales: number | null
   totalDiscounts: number
   discountRatio: number
   aov: number
   uniqueCustomers: number
+  productSubtotal: number | null
+  metricDefinition?: string
+  sourceStatus?: string
+  reconciliation?: { d1OrderCount: number; d1OrderTotal: number; orderCountDifference: number; orderTotalDifference: number; aggregateMatched: boolean } | null
   salesSource?: 'shopify_live' | 'd1'
 }
 
@@ -42,11 +46,13 @@ interface DailyRow {
 }
 
 interface TrendRow {
+  salesSource?: 'shopify_live' | 'd1'
+  metricDefinition?: string
   weekStart: string
   weekEnd: string
   orderCount: number
   grossSales: number
-  netSales: number
+  netSales: number | null
   totalDiscounts: number
   discountRatio: number
   aov: number
@@ -121,7 +127,7 @@ function addDays(dateStr: string, days: number): string {
 
 /** 直近の指定曜日 (0=日, 3=水) から始まる「先週」の開始日を返す */
 function lastWeekStart(weekday: number = 3): string {
-  const today = new Date()
+  const today = new Date(Date.now() + 9 * 60 * 60 * 1000)
   today.setUTCHours(0, 0, 0, 0)
   const dow = today.getUTCDay()
   // 直近の weekday (水曜) を求める。今日が水曜なら今日。
@@ -183,18 +189,20 @@ export default function CrmWeeklyPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
+  const requestRef = useRef(0)
   // データ取得
   const fetchAll = useCallback(async (s: string, e: string) => {
+    const request = ++requestRef.current
     setLoading(true)
+    setSummary(null); setDaily([]); setTrend([]); setBroadcasts([]); setEmailCampaigns([]); setManualBroadcasts([])
     setError(null)
     setEmailError(null)
     try {
       const qs = `start=${s}&end=${e}`
 
       // 並列取得 (Promise.allSettled で 1つ失敗しても他を表示)
-      const [sumRes, dailyRes, trendRes, brRes, emailRes, manualRes] = await Promise.allSettled([
-        fetchApi<{ data: Summary }>(`/api/crm-weekly/summary?${qs}`),
-        fetchApi<{ data: { rows: DailyRow[] } }>(`/api/crm-weekly/daily?${qs}`),
+      const [snapshotRes, trendRes, brRes, emailRes, manualRes] = await Promise.allSettled([
+        fetchApi<{ data: { summary: Summary; rows: DailyRow[] } }>(`/api/crm-weekly/snapshot?${qs}`),
         fetchApi<{ data: { weeks: TrendRow[] } }>(
           `/api/crm-weekly/trend?weeks=4&endWeekStart=${s}`
         ),
@@ -207,9 +215,14 @@ export default function CrmWeeklyPage() {
         ),
       ])
 
-      if (sumRes.status === 'fulfilled') setSummary(sumRes.value.data)
-      if (dailyRes.status === 'fulfilled') setDaily(dailyRes.value.data.rows)
-      if (trendRes.status === 'fulfilled') setTrend(trendRes.value.data.weeks)
+      if (request !== requestRef.current) return
+      if (snapshotRes.status === 'fulfilled') {
+        setSummary(snapshotRes.value.data.summary)
+        setDaily(snapshotRes.value.data.rows)
+      } else {
+        setSummary(null); setDaily([]); setError('注文データを確認できません。未確認の数値は表示しません。')
+      }
+      setTrend(trendRes.status === 'fulfilled' ? trendRes.value.data.weeks : [])
       if (brRes.status === 'fulfilled') setBroadcasts(brRes.value.data.broadcasts)
 
       if (emailRes.status === 'fulfilled') {
@@ -233,10 +246,9 @@ export default function CrmWeeklyPage() {
         )
       }
     } catch (err: any) {
-      console.error('CRM weekly fetch error:', err)
-      setError(err?.message || 'データ取得に失敗しました')
+      if (request === requestRef.current) setError(err?.message || 'データ取得に失敗しました')
     } finally {
-      setLoading(false)
+      if (request === requestRef.current) setLoading(false)
     }
   }, [])
 
@@ -456,14 +468,14 @@ export default function CrmWeeklyPage() {
               <section className="mb-8">
                 <h2 className="text-lg font-bold text-gray-900 mb-3">週次サマリー</h2>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                  <Card label="販売合計" value={yen(summary.grossSales)} />
-                  <Card label="純売上" value={yen(summary.netSales)} />
+                  <Card label="注文合計（値引後）" value={yen(summary.grossSales)} />
+                  <Card label="商品小計（値引後）" value={summary.productSubtotal == null ? '未確認' : yen(summary.productSubtotal)} />
                   <Card label="注文数" value={num(summary.orderCount) + '件'} />
                   <Card label="平均客単価 (AOV)" value={yen(summary.aov)} />
-                  <Card label="ユニーク顧客" value={num(summary.uniqueCustomers) + '人'} />
+                  <Card label="顧客ID確認数" value={num(summary.uniqueCustomers) + '人'} />
                   <Card label="割引総額" value={yen(summary.totalDiscounts)} />
                   <Card
-                    label="割引比率"
+                    label="注文額ベース値引率"
                     value={summary.discountRatio + '%'}
                     valueColor={
                       summary.discountRatio > 10
@@ -479,6 +491,12 @@ export default function CrmWeeklyPage() {
                     ? 'Shopifyの最新注文データを表示中です。'
                     : '注文台帳データを表示中です。Shopifyへの最新照会に失敗した場合は数値が遅れることがあります。'}
                 </p>
+                <p className="mt-2 text-xs text-gray-500">注文時の金額（JPY）です。取消・全額返金・既知のテスト注文を除外します。後日返金・税・送料等を調整した会計上の純売上やShopify売上レポートとは異なります。値引率は値引額 ÷（注文合計＋値引額）。</p>
+                {summary.reconciliation && !summary.reconciliation.aggregateMatched && (
+                  <div className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+                    注文台帳との差：{summary.reconciliation.orderCountDifference}件・{yen(summary.reconciliation.orderTotalDifference)}（台帳 − Shopify）。この期間の台帳を確定値として扱わないでください。
+                  </div>
+                )}
               </section>
             )}
 
@@ -491,22 +509,22 @@ export default function CrmWeeklyPage() {
                     <thead className="bg-gray-100">
                       <tr>
                         <Th>期間</Th>
-                        <Th right>販売合計</Th>
+                        <Th right>注文合計（値引後）</Th>
                         <Th right>注文数</Th>
                         <Th right>AOV</Th>
-                        <Th right>割引比率</Th>
+                        <Th right>値引率</Th>
                       </tr>
                     </thead>
                     <tbody>
                       {trend.map((w, idx) => {
                         const prev = idx > 0 ? trend[idx - 1] : null
                         const salesDelta =
-                          prev && prev.grossSales > 0
+                          prev && prev.salesSource === w.salesSource && prev.metricDefinition === w.metricDefinition && prev.grossSales > 0
                             ? ((w.grossSales / prev.grossSales - 1) * 100).toFixed(1)
                             : null
                         return (
                           <tr key={w.weekStart} className="border-t border-gray-200">
-                            <Td>{w.weekStart} 〜 {w.weekEnd}</Td>
+                            <Td>{w.weekStart} 〜 {w.weekEnd} <span className="text-xs text-gray-500">{w.salesSource === 'shopify_live' ? 'Shopify' : '台帳・暫定'}</span></Td>
                             <Td right>
                               {yen(w.grossSales)}
                               {salesDelta !== null && (
@@ -541,7 +559,7 @@ export default function CrmWeeklyPage() {
                       <tr>
                         <Th>日付</Th>
                         <Th right>注文数</Th>
-                        <Th right>販売合計</Th>
+                        <Th right>注文合計（値引後）</Th>
                         <Th right>AOV</Th>
                         <Th right>割引</Th>
                       </tr>
@@ -950,3 +968,4 @@ function Td(props: { children: React.ReactNode; right?: boolean; className?: str
     </td>
   )
 }
+

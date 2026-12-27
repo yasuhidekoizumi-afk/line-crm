@@ -75,6 +75,7 @@ export default function SegmentPage() {
             ← 売上分析 TOP
           </Link>
           <h1 className="text-xl sm:text-2xl font-bold text-ink mt-1">🎯 ロイヤルティランク分析</h1>
+          <p className="text-xs text-amber-800">旧集計の参考値（定義・個票の照合未完了）。経営判断には使用しないでください。</p>
           <p className="text-sm text-gray-500">
             ランク別 LTV / リピート率 / 昇格速度。「レギュラー → シルバー」の壁が真のKPI。
           </p>
@@ -215,3 +216,4 @@ export default function SegmentPage() {
     </div>
   )
 }
+

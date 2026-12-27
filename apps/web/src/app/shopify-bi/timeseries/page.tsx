@@ -80,6 +80,7 @@ export default function TimeseriesPage() {
     let cancelled = false
     void (async () => {
       setLoading(true)
+      setData(null); setError(null)
       try {
         const res = await fetchApi<{ success: boolean; data: TimeseriesData }>(buildQuery())
         if (cancelled) return
@@ -102,7 +103,7 @@ export default function TimeseriesPage() {
   // 直近期間
   const filteredSeries = data?.series ?? []
 
-  // LINE経由比率
+  // 確認済みLINE連携顧客の注文額比率（下限）
   const lineSharePct =
     data && data.summary.total_revenue > 0
       ? (data.summary.line_revenue / data.summary.total_revenue) * 100
@@ -133,7 +134,7 @@ export default function TimeseriesPage() {
           </Link>
           <h1 className="text-xl sm:text-2xl font-bold text-ink mt-1">📅 時系列分析</h1>
           <p className="text-sm text-gray-500">
-            日次 / 週次 / 月次 の売上推移と前期間比較
+            日次 / 週次 / 月次 の注文合計（値引後）。注文台帳の暫定値・個票未照合。
           </p>
         </div>
 
@@ -219,7 +220,7 @@ export default function TimeseriesPage() {
             {/* サマリ KPI */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="bg-white border border-gray-200 rounded-lg px-4 py-3">
-                <div className="text-xs text-gray-500">期間内 売上</div>
+                <div className="text-xs text-gray-500">期間内 注文合計</div>
                 <div className="text-xl font-bold mt-1 tabular-nums">
                   {yen(data.summary.total_revenue)}
                 </div>
@@ -248,7 +249,7 @@ export default function TimeseriesPage() {
                 <div className="text-xl font-bold mt-1 tabular-nums">{num(data.summary.unique_customers)}</div>
               </div>
               <div className="bg-white border border-gray-200 rounded-lg px-4 py-3">
-                <div className="text-xs text-gray-500">LINE経由比率</div>
+                <div className="text-xs text-gray-500">確認済みLINE連携顧客の注文額比率（下限）</div>
                 <div className="text-xl font-bold mt-1 tabular-nums">{lineSharePct.toFixed(1)}%</div>
                 <div className="text-xs text-gray-500 mt-0.5">{yen(data.summary.line_revenue)}</div>
               </div>
@@ -257,10 +258,10 @@ export default function TimeseriesPage() {
             {/* 縦棒グラフ（pixel高さで描画） */}
             <div className="bg-white border border-gray-200 rounded-lg p-4 sm:p-6">
               <div className="font-bold text-gray-900 mb-1">
-                売上推移（{data.granularity === 'day' ? '日次' : data.granularity === 'week' ? '週次' : '月次'}）
+                注文額推移（{data.granularity === 'day' ? '日次' : data.granularity === 'week' ? '週次' : '月次'}）
               </div>
               <p className="text-xs text-gray-500 mb-4">
-                青：全体売上 / 緑：LINE経由（最大値 {yen(maxRevenue)}）
+                青：全注文合計 / 緑：確認済みLINE連携顧客の注文額（最大値 {yen(maxRevenue)}）
               </p>
               <div className="w-full">
                 <div className="flex items-end gap-1 w-full" style={{ height: '200px' }}>
@@ -327,8 +328,8 @@ export default function TimeseriesPage() {
                       <th className="px-3 py-2 text-left">期間</th>
                       <th className="px-3 py-2 text-right">注文</th>
                       <th className="px-3 py-2 text-right">売上</th>
-                      <th className="px-3 py-2 text-right">LINE経由</th>
-                      <th className="px-3 py-2 text-right">LINE比率</th>
+                      <th className="px-3 py-2 text-right">確認済みLINE連携顧客の注文額</th>
+                      <th className="px-3 py-2 text-right">連携注文額比率（下限）</th>
                       <th className="px-3 py-2 text-right hidden md:table-cell">顧客数</th>
                       <th className="px-3 py-2 text-right hidden md:table-cell">客単価</th>
                     </tr>
@@ -373,3 +374,4 @@ export default function TimeseriesPage() {
     </div>
   )
 }
+

@@ -9,79 +9,12 @@ const shopifyOrders = new Hono<Env>();
 shopifyOrders.use('/api/shopify/orders/*', authMiddleware);
 const BACKFILL_LIMIT = 20, SHOPIFY_API_VERSION = '2024-10';
 
-type LiveOrder = {
-  id: number | string;
-  total_price?: string | number | null;
-  financial_status?: string | null;
-  cancelled_at?: string | null;
-  customer?: { id?: number | string | null } | null;
-};
+import { JP_SHOP, addDays, validDate, jstDate, orderWhere, fetchOrderSnapshot, summarizeOrders, ratio, ORDER_METRIC } from '../services/reporting-kpis.js';
+import { reportingIdentityCtes, kpiBarSql } from '../services/reporting-identity.js';
 
-function isValidLiveOrder(order: LiveOrder): boolean {
-  if (order.cancelled_at) return false;
-  const status = String(order.financial_status ?? '').toLowerCase();
-  return status !== 'refunded' && status !== 'voided';
-}
-
-function nextJstDate(date: string | undefined): string | undefined {
-  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
-  const next = new Date(`${date}T00:00:00Z`);
-  next.setUTCDate(next.getUTCDate() + 1);
-  return next.toISOString().slice(0, 10);
-}
-
-/**
- * 売上サマリーはD1同期の遅延でゼロ表示にならないよう、Shopifyを正として取得する。
- * LINE連携率やコホートはD1の顧客紐付けを使うため、同期が追いつくまで null を返す。
- */
-async function fetchLiveOrderStats(
-  env: Env['Bindings'],
-  from?: string,
-  to?: string,
-): Promise<{ order_count: number; total_revenue: number; unique_customers: number } | null> {
-  const domain = env.SHOPIFY_SHOP_DOMAIN;
-  const token = await getShopifyAdminToken(env);
-  if (!domain || !token) return null;
-
-  const params = new URLSearchParams({
-    status: 'any',
-    limit: '250',
-    order: 'processed_at asc',
-    fields: 'id,total_price,financial_status,cancelled_at,customer',
-  });
-  if (from) params.set('processed_at_min', `${from}T00:00:00+09:00`);
-  if (to) params.set('processed_at_max', `${to}T00:00:00+09:00`);
-
-  let nextUrl: string | null = `https://${domain}/admin/api/${SHOPIFY_API_VERSION}/orders.json?${params}`;
-  const customerIds = new Set<string>();
-  let orderCount = 0;
-  let totalRevenue = 0;
-  let pages = 0;
-
-  while (nextUrl && pages < 20) {
-    pages += 1;
-    const response = await fetch(nextUrl, {
-      headers: { 'X-Shopify-Access-Token': token, 'Content-Type': 'application/json' },
-    });
-    if (!response.ok) return null;
-
-    const body = await response.json() as { orders?: LiveOrder[] };
-    for (const order of body.orders ?? []) {
-      if (!isValidLiveOrder(order)) continue;
-      orderCount += 1;
-      const revenue = Number(order.total_price ?? 0);
-      totalRevenue += Number.isFinite(revenue) ? revenue : 0;
-      if (order.customer?.id != null) customerIds.add(String(order.customer.id));
-    }
-
-    const next = (response.headers.get('link') ?? '')
-      .split(',')
-      .map((part) => part.trim())
-      .find((part) => part.includes('rel="next"'));
-    nextUrl = next?.match(/<([^>]+)>/)?.[1] ?? null;
-  }
-
-  return { order_count: orderCount, total_revenue: totalRevenue, unique_customers: customerIds.size };
+function reportRange(from: string | undefined, to: string | undefined, shopDomain: string) {
+  if ((from && !validDate(from)) || (to && !validDate(to)) || (from && to && from > to)) return null;
+  return orderWhere(from, to ? addDays(to,1) : undefined, 'o', shopDomain);
 }
 
 shopifyOrders.post('/api/shopify/orders/backfill', async (c) => {
@@ -111,72 +44,110 @@ shopifyOrders.get('/api/shopify/orders/backfill/status', async (c) => { const p 
 shopifyOrders.post('/api/shopify/orders/backfill/reset', async (c) => { await c.env.DB.prepare(`DELETE FROM shopify_backfill_progress WHERE job_name='orders'`).run(); return c.json({ success: true, data: { reset: true } }); });
 
 shopifyOrders.get('/api/shopify/orders/stats', async (c) => {
-  const from = c.req.query('from'), to = c.req.query('to');
-  const toExclusive = nextJstDate(to);
-  let w = `cancelled_at IS NULL AND (financial_status IS NULL OR financial_status NOT IN ('refunded','voided'))`;
-  const b: string[] = []; if (from) { w += ` AND processed_at>=?`; b.push(from); } if (toExclusive) { w += ` AND processed_at<?`; b.push(toExclusive); }
-  const [d1Stats, freshness, liveStats] = await Promise.all([
-    c.env.DB.prepare(`SELECT COUNT(*) AS order_count, COALESCE(SUM(total_price),0) AS total_revenue, COUNT(DISTINCT shopify_customer_id) AS unique_customers, COALESCE(SUM(CASE WHEN customer_orders_count=1 THEN 1 ELSE 0 END),0) AS new_customer_orders, COALESCE(SUM(CASE WHEN friend_id IS NOT NULL THEN 1 ELSE 0 END),0) AS line_linked_orders FROM shopify_orders WHERE ${w}`).bind(...b).first<any>(),
-    c.env.DB.prepare('SELECT MAX(processed_at) AS latest_processed_at FROM shopify_orders').first<{ latest_processed_at: string | null }>(),
-    fetchLiveOrderStats(c.env, from, toExclusive),
+  const from=c.req.query('from'),to=c.req.query('to');
+  const w=reportRange(from,to,c.env.SHOPIFY_SHOP_DOMAIN??JP_SHOP);
+  if(!w) return c.json({success:false,error:'無効な期間'},400);
+  const [d1Stats,freshness,token] = await Promise.all([
+    c.env.DB.prepare(`WITH ${reportingIdentityCtes(w.sql)}
+      SELECT COUNT(*) order_count, COALESCE(SUM(total_price),0) total_revenue,
+        COUNT(DISTINCT NULLIF(trim(shopify_customer_id),'')) unique_customers,
+        COALESCE(SUM(identity_state='confirmed_line'),0) line_linked_orders,
+        COALESCE(SUM(identity_state IN ('conflict','ambiguous','no_shopify_id')),0) line_unverified_orders,
+        COALESCE(SUM(CASE WHEN total_price IS NULL OR total_price<0 OR total_price<>CAST(total_price AS INTEGER) THEN 1 ELSE 0 END),0) invalid_amounts
+      FROM report_orders`).bind(...w.binds).first<any>(),
+    c.env.DB.prepare('SELECT MAX(processed_at) AS latest_processed_at FROM shopify_orders').first<{latest_processed_at:string|null}>(),
+    getShopifyAdminToken(c.env).catch(()=>null),
   ]);
-
-  if (liveStats) {
-    return c.json({
-      success: true,
-      data: {
-        ...liveStats,
-        new_customer_orders: null,
-        line_linked_orders: null,
-        order_source: 'shopify_live',
-        d1_latest_processed_at: freshness?.latest_processed_at ?? null,
-      },
-    });
+  if(!d1Stats || d1Stats.invalid_amounts!==0) return c.json({success:false,error:'注文台帳の金額を確認できません'},503);
+  const live=await fetchOrderSnapshot({domain:c.env.SHOPIFY_SHOP_DOMAIN??'',token:token??'',from,endExclusive:to?addDays(to,1):undefined});
+  const meta={metric_definition:ORDER_METRIC,d1_latest_processed_at:freshness?.latest_processed_at??null,identity_definition:'exact_current_line_lower_bound'};
+  if(live.status==='complete'){
+    const s=summarizeOrders(live.orders);
+    // Counts and amounts alone cannot validate the identity of each record.
+    const difference={orders:Number(d1Stats?.order_count??0)-s.orderCount,revenue:Number(d1Stats?.total_revenue??0)-s.grossSales};
+    return c.json({success:true,data:{...meta,order_count:s.orderCount,total_revenue:s.grossSales,unique_customers:s.uniqueCustomers,
+      new_customer_orders:null,line_linked_orders:null,line_unverified_orders:null,order_source:'shopify_live',
+      d1_aggregate_comparison:{...difference,matched:difference.orders===0&&difference.revenue===0}}});
   }
-
-  return c.json({
-    success: true,
-    data: {
-      ...(d1Stats ?? { order_count: 0, total_revenue: 0, unique_customers: 0, new_customer_orders: 0, line_linked_orders: 0 }),
-      order_source: 'd1',
-      d1_latest_processed_at: freshness?.latest_processed_at ?? null,
-    },
-  });
+  return c.json({success:true,data:{...meta,...d1Stats,new_customer_orders:null,order_source:'d1',source_status:live.reason,
+    d1_aggregate_comparison:null}});
 });
 
 shopifyOrders.get('/api/shopify/orders/timeseries', async (c) => {
-  const g = (c.req.query('granularity') ?? 'day') as string, rv = (c.req.query('range') ?? '30d') as string, cf = c.req.query('from'), ct = c.req.query('to');
-  const now = new Date(), today = now.toISOString().slice(0, 10);
-  let fd: string|null = null, td: string|null = today, pfd: string|null = null, ptd: string|null = null;
-  if (cf && ct) { fd = cf; td = ct; } else { const dm: Record<string,number> = {'7d':7,'30d':30,'90d':90,'180d':180,'1y':365}; if (rv!=='all'&&dm[rv]){const d=new Date(now);d.setDate(d.getDate()-dm[rv]);fd=d.toISOString().slice(0,10);const p=new Date(d);p.setDate(p.getDate()-dm[rv]);pfd=p.toISOString().slice(0,10);ptd=fd;} }
-  const bucket = g==='month'?`SUBSTR(processed_at,1,7)`:g==='week'?`strftime('%Y-W%W',processed_at)`:`SUBSTR(processed_at,1,10)`;
-  const vf = `cancelled_at IS NULL AND (financial_status IS NULL OR financial_status NOT IN ('refunded','voided'))`;
-  const sb: string[]=[]; let sw=vf; if(fd){sw+=` AND processed_at>=?`;sb.push(fd);} if(td){sw+=` AND processed_at<?`;sb.push(td);}
-  const sr = await c.env.DB.prepare(`SELECT ${bucket} AS period, COUNT(*) AS orders, COALESCE(SUM(total_price),0) AS revenue, COALESCE(SUM(CASE WHEN friend_id IS NOT NULL THEN total_price ELSE 0 END),0) AS line_revenue, COALESCE(SUM(CASE WHEN friend_id IS NOT NULL THEN 1 ELSE 0 END),0) AS line_orders, COUNT(DISTINCT shopify_customer_id) AS unique_customers FROM shopify_orders WHERE ${sw} GROUP BY period ORDER BY period`).bind(...sb).all();
-  const sm = await c.env.DB.prepare(`SELECT COUNT(*) AS total_orders, COALESCE(SUM(total_price),0) AS total_revenue, COALESCE(SUM(CASE WHEN friend_id IS NOT NULL THEN total_price ELSE 0 END),0) AS line_revenue, COUNT(DISTINCT shopify_customer_id) AS unique_customers FROM shopify_orders WHERE ${sw}`).bind(...sb).first();
-  let cmp:any=null; if(!cf&&!ct&&pfd&&ptd){const p=await c.env.DB.prepare(`SELECT COALESCE(SUM(total_price),0) AS prev_total_revenue FROM shopify_orders WHERE ${vf} AND processed_at>=? AND processed_at<?`).bind(pfd,ptd).first();const pv=(p as any)?.prev_total_revenue??0;const cv=(sm as any)?.total_revenue??0;cmp={prev_total_revenue:pv,pct_change:pv>0?Math.round(((cv-pv)/pv)*1000)/10:null};}
-  return c.json({success:true,data:{granularity:g,range:rv,from:fd,to:td,series:sr.results??[],summary:sm??{total_orders:0,total_revenue:0,line_revenue:0,unique_customers:0},comparison:cmp}});
+  const g=c.req.query('granularity')??'day',rv=c.req.query('range')??'30d';
+  const cf=c.req.query('from'),ct=c.req.query('to');
+  const today=jstDate(new Date()), dm:Record<string,number>={'7d':7,'30d':30,'90d':90,'180d':180,'1y':365};
+  if(!['day','week','month'].includes(g)||((cf||ct)&&(!cf||!ct))||(!cf&&rv!=='all'&&!dm[rv]))
+    return c.json({success:false,error:'無効な期間・粒度'},400);
+  const fd=cf??(rv==='all'?undefined:addDays(today,1-dm[rv])),td=ct??today;
+  const w=reportRange(fd,td,c.env.SHOPIFY_SHOP_DOMAIN??JP_SHOP); if(!w) return c.json({success:false,error:'無効な期間'},400);
+  const day="DATE(processed_at,'+9 hours')";
+  const bucket=g==='month'?`substr(${day},1,7)`:g==='week'?`strftime('%Y-W%W',${day})`:day;
+  const base=`WITH ${reportingIdentityCtes(w.sql)}`;
+  const [sr,sm]=await c.env.DB.batch([
+    c.env.DB.prepare(`${base} SELECT ${bucket} period,COUNT(*) orders,COALESCE(SUM(total_price),0) revenue,
+      COALESCE(SUM(CASE WHEN identity_state='confirmed_line' THEN total_price ELSE 0 END),0) line_revenue,
+      COALESCE(SUM(identity_state='confirmed_line'),0) line_orders,COUNT(DISTINCT NULLIF(trim(shopify_customer_id),'')) unique_customers
+      FROM report_orders GROUP BY period ORDER BY period`).bind(...w.binds),
+    c.env.DB.prepare(`${base} SELECT COUNT(*) total_orders,COALESCE(SUM(total_price),0) total_revenue,
+       COALESCE(SUM(CASE WHEN identity_state='confirmed_line' THEN total_price ELSE 0 END),0) line_revenue,
+       COUNT(DISTINCT NULLIF(trim(shopify_customer_id),'')) unique_customers FROM report_orders`).bind(...w.binds),
+  ]);
+  let comparison:any=null;
+  if(!cf&&fd&&dm[rv]){
+    const prior=orderWhere(addDays(fd,-dm[rv]),fd,'',c.env.SHOPIFY_SHOP_DOMAIN??JP_SHOP);
+    const p=await c.env.DB.prepare(`SELECT COALESCE(SUM(total_price),0) prev_total_revenue FROM shopify_orders WHERE ${prior.sql}`).bind(...prior.binds).first<any>();
+    const current=Number((sm.results[0] as any)?.total_revenue??0),previous=Number(p?.prev_total_revenue??0);
+    comparison={prev_total_revenue:previous,pct_change:previous>0?Number(((current/previous-1)*100).toFixed(1)):null};
+  }
+  return c.json({success:true,data:{granularity:g,range:rv,from:fd??null,to:td,series:sr.results,summary:sm.results[0],comparison,order_source:'d1',metric_definition:ORDER_METRIC,identity_definition:'exact_current_line_lower_bound'}});
 });
 
 shopifyOrders.get('/api/shopify/orders/kpi-bar', async (c) => {
-  const now=new Date(),ts=now.toISOString().slice(0,10);
-  const ws=new Date(now);ws.setDate(ws.getDate()-((ws.getDay()+6)%7));const wsS=ws.toISOString().slice(0,10);
-  const ms=ts.slice(0,7)+'-01',na=new Date(now);na.setDate(na.getDate()-90);const naS=na.toISOString().slice(0,10);
-  const pw=new Date(ws);pw.setDate(pw.getDate()-7);const pwS=pw.toISOString().slice(0,10);
-  const pm=new Date(now);pm.setMonth(pm.getMonth()-1);const pmS=pm.toISOString().slice(0,7)+'-01';
-  const yd=new Date(now);yd.setDate(yd.getDate()-1);const ydS=yd.toISOString().slice(0,10);
-  const vf=`cancelled_at IS NULL AND (financial_status IS NULL OR financial_status NOT IN ('refunded','voided'))`;
-  const r=await c.env.DB.prepare(`SELECT COALESCE(SUM(CASE WHEN processed_at>=? THEN total_price ELSE 0 END),0) AS today_revenue, SUM(CASE WHEN processed_at>=? THEN 1 ELSE 0 END) AS today_orders, COALESCE(SUM(CASE WHEN processed_at>=? AND processed_at<? THEN total_price ELSE 0 END),0) AS yesterday_revenue, COALESCE(SUM(CASE WHEN processed_at>=? THEN total_price ELSE 0 END),0) AS week_revenue, SUM(CASE WHEN processed_at>=? THEN 1 ELSE 0 END) AS week_orders, COALESCE(SUM(CASE WHEN processed_at>=? AND processed_at<? THEN total_price ELSE 0 END),0) AS prev_week_revenue, COALESCE(SUM(CASE WHEN processed_at>=? THEN total_price ELSE 0 END),0) AS month_revenue, SUM(CASE WHEN processed_at>=? THEN 1 ELSE 0 END) AS month_orders, COUNT(DISTINCT CASE WHEN processed_at>=? THEN shopify_customer_id END) AS month_customers, COALESCE(SUM(CASE WHEN processed_at>=? AND friend_id IS NOT NULL THEN total_price ELSE 0 END),0) AS month_line_revenue, COALESCE(SUM(CASE WHEN processed_at>=? AND processed_at<? THEN total_price ELSE 0 END),0) AS prev_month_revenue, COALESCE(SUM(CASE WHEN processed_at>=? THEN total_price ELSE 0 END),0) AS d90_revenue, SUM(CASE WHEN processed_at>=? THEN 1 ELSE 0 END) AS d90_orders FROM shopify_orders WHERE ${vf}`).bind(ts,ts,ydS,ts,wsS,wsS,pwS,wsS,ms,ms,ms,ms,pmS,ms,naS,naS).first() as any;
-  const pct=(c:number,p:number)=>p>0?Math.round(((c-p)/p)*1000)/10:null;
-  return c.json({success:true,data:{today:{revenue:r?.today_revenue??0,orders:r?.today_orders??0,dod_pct:pct(r?.today_revenue??0,r?.yesterday_revenue??0)},week:{revenue:r?.week_revenue??0,orders:r?.week_orders??0,wow_pct:pct(r?.week_revenue??0,r?.prev_week_revenue??0)},month:{revenue:r?.month_revenue??0,orders:r?.month_orders??0,customers:r?.month_customers??0,line_revenue:r?.month_line_revenue??0,line_share_pct:(r?.month_revenue??0)>0?Math.round(((r?.month_revenue??0)/(r?.month_revenue??1))*1000)/10:0,mom_pct:pct(r?.month_revenue??0,r?.prev_month_revenue??0)},d90:{revenue:r?.d90_revenue??0,orders:r?.d90_orders??0}}});
+  const today=jstDate(new Date()), tomorrow=addDays(today,1);
+  const ws=addDays(today,-((new Date(today+'T00:00:00Z').getUTCDay()+6)%7));
+  const ms=today.slice(0,7)+'-01',prevMonth=addDays(ms,-1).slice(0,7)+'-01';
+  const priorWeek=addDays(ws,-7),yesterday=addDays(today,-1),d90=addDays(today,-89);
+  const w=orderWhere(undefined,tomorrow,'o',c.env.SHOPIFY_SHOP_DOMAIN??JP_SHOP);
+  const r=await c.env.DB.prepare(kpiBarSql(w.sql)).bind(today,yesterday,ws,priorWeek,ms,prevMonth,d90,...w.binds).first<any>();
+  const pct=(v:number,p:number)=>p>0?Number(((v/p-1)*100).toFixed(1)):null;
+  return c.json({success:true,data:{
+    today:{revenue:r?.today_revenue??0,orders:r?.today_orders??0,dod_pct:pct(r?.today_revenue??0,r?.yesterday_revenue??0)},
+    week:{revenue:r?.week_revenue??0,orders:r?.week_orders??0,wow_pct:pct(r?.week_revenue??0,r?.prev_week_revenue??0)},
+    month:{revenue:r?.month_revenue??0,orders:r?.month_orders??0,customers:r?.month_customers??0,line_revenue:r?.month_line_revenue??0,line_share_pct:ratio(r?.month_line_revenue??0,r?.month_revenue??0,1),mom_pct:pct(r?.month_revenue??0,r?.prev_month_revenue??0)},
+    d90:{revenue:r?.d90_revenue??0,orders:r?.d90_orders??0},order_source:'d1',metric_definition:ORDER_METRIC,identity_definition:'exact_current_line_lower_bound'
+  }});
 });
 
 shopifyOrders.get('/api/shopify/orders/products-stats', async (c) => {
-  const limit=Math.min(Number(c.req.query('limit')??20),100),from=c.req.query('from'),to=c.req.query('to');
-  let wh=`o.cancelled_at IS NULL AND (o.financial_status IS NULL OR o.financial_status NOT IN ('refunded','voided'))`;
-  const b:(string|number)[]=[]; if(from){wh+=` AND o.processed_at>=?`;b.push(from);} if(to){wh+=` AND o.processed_at<?`;b.push(to);}
-  const rows=await c.env.DB.prepare(`SELECT oi.title,oi.product_type,COUNT(DISTINCT oi.shopify_order_id) AS order_count,COALESCE(SUM(oi.quantity),0) AS units_sold,ROUND(COALESCE(SUM(oi.price*oi.quantity),0)) AS gross_revenue,ROUND(COALESCE(SUM(CASE WHEN o.friend_id IS NOT NULL THEN oi.price*oi.quantity ELSE 0 END),0)) AS line_revenue,ROUND(100.0*COALESCE(SUM(CASE WHEN o.friend_id IS NOT NULL THEN oi.price*oi.quantity ELSE 0 END),0)/NULLIF(SUM(oi.price*oi.quantity),0),1) AS line_share_pct FROM shopify_order_items oi JOIN shopify_orders o ON o.shopify_order_id=oi.shopify_order_id WHERE ${wh} GROUP BY oi.title ORDER BY gross_revenue DESC LIMIT ?`).bind(...b,limit).all();
-  return c.json({success:true,data:rows.results??[]});
+  const limit=Number(c.req.query('limit')??20),from=c.req.query('from'),to=c.req.query('to');
+  const w=reportRange(from,to,c.env.SHOPIFY_SHOP_DOMAIN??JP_SHOP); if(!w||!Number.isInteger(limit)||limit<1||limit>100) return c.json({success:false,error:'無効な期間・件数'},400);
+  const rows=await c.env.DB.prepare(`WITH ${reportingIdentityCtes(w.sql)}
+    SELECT oi.title,oi.product_type,COUNT(DISTINCT oi.shopify_order_id) order_count,
+    COALESCE(SUM(oi.quantity),0) units_sold,ROUND(COALESCE(SUM(oi.price*oi.quantity),0)) gross_revenue,
+    ROUND(COALESCE(SUM(CASE WHEN o.identity_state='confirmed_line' THEN oi.price*oi.quantity ELSE 0 END),0)) line_revenue,
+    ROUND(100.0*COALESCE(SUM(CASE WHEN o.identity_state='confirmed_line' THEN oi.price*oi.quantity ELSE 0 END),0)/NULLIF(SUM(oi.price*oi.quantity),0),1) line_share_pct
+    FROM shopify_order_items oi JOIN report_orders o ON o.shopify_order_id=oi.shopify_order_id
+    GROUP BY oi.title ORDER BY gross_revenue DESC LIMIT ?`).bind(...w.binds,limit).all();
+  return c.json({success:true,data:rows.results??[],order_source:'d1',metric_definition:'historical_line_items_before_discounts',identity_definition:'exact_current_line_lower_bound'});
+});
+
+// Owner/admin only. Aggregates only. No raw IDs, email, names, updates or merges.
+shopifyOrders.get('/api/shopify/orders/data-quality', async c=>{
+  if(!isGlobalAdmin(c)) return c.json({success:false,error:'Forbidden'},403);
+  const w=reportRange(c.req.query('from'),c.req.query('to'),c.env.SHOPIFY_SHOP_DOMAIN??JP_SHOP);
+  if(!w) return c.json({success:false,error:'無効な期間'},400);
+  const [identity,consent]=await Promise.all([
+    c.env.DB.prepare(`WITH ${reportingIdentityCtes(w.sql)}
+      SELECT identity_state,COUNT(*) orders,COUNT(DISTINCT NULLIF(trim(shopify_customer_id),'')) shopify_customers,
+      COALESCE(SUM(total_price),0) order_total FROM report_orders GROUP BY identity_state ORDER BY identity_state`).bind(...w.binds).all(),
+    c.env.DB.prepare(`SELECT (SELECT COUNT(*) FROM email_contacts) consent_rows,
+      (SELECT COALESCE(MAX(completed),0) FROM email_sync_state WHERE id=1) sync_completed,
+      (SELECT MAX(updated_at) FROM email_sync_state WHERE id=1) sync_updated_at,
+      (SELECT COUNT(*) FROM email_contacts WHERE email_state='SUBSCRIBED' AND synced_at>=strftime('%Y-%m-%dT%H:%M:%f','now','+9 hours','-24 hours')
+       AND synced_at<=strftime('%Y-%m-%dT%H:%M:%f','now','+9 hours')) fresh_subscribed`).first(),
+  ]);
+  return c.json({success:true,data:{identity:identity.results,consent,identity_definition:'exact_current_line_lower_bound',order_source:'d1',metric_definition:ORDER_METRIC}});
 });
 
 // Shopify顧客を手動で紐付けるための検索。メールアドレスまたは顧客IDで候補を返す。
@@ -254,3 +225,4 @@ shopifyOrders.get('/api/shopify/orders/customer-summary/:friendId', async (c) =>
 });
 
 export { shopifyOrders };
+

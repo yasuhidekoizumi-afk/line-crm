@@ -28,6 +28,7 @@ export default function ProductsPage() {
     let cancelled = false
     void (async () => {
       setLoading(true)
+      setProducts([]); setError(null)
       try {
         const params = new URLSearchParams({ limit: '30' })
         if (period === '30d') {
@@ -70,7 +71,7 @@ export default function ProductsPage() {
             </Link>
             <h1 className="text-xl sm:text-2xl font-bold text-ink mt-1">🛒 商品分析</h1>
             <p className="text-sm text-gray-500">
-              商品別売上トップ × LINE経由比率（リピート商品 vs 新規流入商品の構造を見る）
+              商品明細の数量×単価（値引前）と現在の確認済みLINE連携顧客の購入額。注文台帳の暫定値・個票未照合。
             </p>
           </div>
           <div className="inline-flex rounded-md shadow-sm" role="group">
@@ -107,11 +108,11 @@ export default function ProductsPage() {
                 <div className="text-xl font-bold mt-1">{products.length}</div>
               </div>
               <div className="bg-white border border-gray-200 rounded-lg px-4 py-3">
-                <div className="text-xs text-gray-500">合計売上（表示分）</div>
+                <div className="text-xs text-gray-500">商品額（値引前・表示分）</div>
                 <div className="text-xl font-bold mt-1">{yen(totalRevenue)}</div>
               </div>
               <div className="bg-white border border-gray-200 rounded-lg px-4 py-3 col-span-2 sm:col-span-1">
-                <div className="text-xs text-gray-500">平均 LINE経由比率</div>
+                <div className="text-xs text-gray-500">表示商品の確認済み連携購入額比率</div>
                 <div className="text-xl font-bold mt-1">{overallLineShare.toFixed(1)}%</div>
               </div>
             </div>
@@ -124,8 +125,8 @@ export default function ProductsPage() {
                     <tr>
                       <th className="px-3 py-2 text-left">商品</th>
                       <th className="px-3 py-2 text-right hidden sm:table-cell">注文数</th>
-                      <th className="px-3 py-2 text-right">売上</th>
-                      <th className="px-3 py-2 text-right">LINE経由</th>
+                      <th className="px-3 py-2 text-right">商品額（値引前）</th>
+                      <th className="px-3 py-2 text-right">確認済み連携購入額</th>
                       <th className="px-3 py-2 hidden md:table-cell">バー</th>
                       <th className="px-3 py-2 text-left hidden lg:table-cell">タイプ</th>
                     </tr>
@@ -188,7 +189,7 @@ export default function ProductsPage() {
                   <span className="inline-block px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">
                     リピート
                   </span>{' '}
-                  : LINE経由 ≥70%（既存顧客向け）
+                  : 確認済み連携購入額比率 ≥70%
                 </div>
                 <div>
                   <span className="inline-block px-1.5 py-0.5 rounded bg-yellow-100 text-yellow-800">
@@ -216,3 +217,4 @@ export default function ProductsPage() {
     </div>
   )
 }
+

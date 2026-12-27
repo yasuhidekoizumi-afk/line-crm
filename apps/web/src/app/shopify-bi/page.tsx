@@ -24,6 +24,8 @@ interface OrderStats {
   line_linked_orders: number | null
   order_source: 'shopify_live' | 'd1'
   d1_latest_processed_at: string | null
+  d1_aggregate_comparison?: { orders: number; revenue: number; matched: boolean } | null
+  metric_definition?: string
 }
 
 interface CohortRow {
@@ -142,7 +144,7 @@ export default function ShopifyBiTopPage() {
   const [error, setError] = useState<string | null>(null)
   const [recomputing, setRecomputing] = useState(false)
   const [dataKey, setDataKey] = useState(0)
-  const fetchingRef = useRef(false)
+  const fetchingRef = useRef(0)
 
   // ── 初回LINE連携率シミュレーター（フル可変） ──
   const [simTargetRate, setSimTargetRate] = useState(30)
@@ -205,10 +207,10 @@ export default function ShopifyBiTopPage() {
 
   const fetchAll = useCallback(async () => {
     if (!range) return
-    if (fetchingRef.current) return
-    fetchingRef.current = true
+    const request = ++fetchingRef.current
     setLoading(true)
     setError(null)
+    setStats(null); setLineOverview(null); setFunnel([]); setCohort([]); setChannelMatrix([]); setTrafficSource([])
     try {
       const ps = new URLSearchParams()
       if (range.from && range.to) { ps.set('from', range.from); ps.set('to', range.to) }
@@ -223,13 +225,14 @@ export default function ShopifyBiTopPage() {
         fetchApi<{ success: boolean; data: ChannelMatrixRow[] }>(`/api/customer-journey/channel-matrix?${ps}`),
         fetchApi<{ success: boolean; data: TrafficSourceRow[] }>(`/api/customer-journey/traffic-source?${ps}`),
       ])
+      if (request !== fetchingRef.current) return
       // 各APIの結果を個別に処理（1つが失敗しても他は表示）
       if (results[0].status === 'fulfilled' && results[0].value.success) {
         const orderStats = results[0].value.data
         setStats(orderStats)
         // 売上はShopify実績を表示できても、LINE紐付け・F2はD1の注文同期が前提。
         // 同期遅延中に「0」と見せないため、これらの集計は表示しない。
-        if (orderStats.order_source === 'shopify_live' && (orderStats.d1_latest_processed_at?.slice(0, 10) ?? '') < (range.to ?? '')) {
+        if (orderStats.order_source !== 'shopify_live' || orderStats.d1_aggregate_comparison?.matched !== true) {
           setLineOverview(null)
           setFunnel([])
           setCohort([])
@@ -238,7 +241,7 @@ export default function ShopifyBiTopPage() {
           return
         }
       }
-      else console.warn('[shopify-bi] stats API failed:', results[0])
+      else { setError('注文データを確認できません。未確認の数値は表示しません。'); return }
       if (results[1].status === 'fulfilled' && results[1].value.success) setLineOverview(results[1].value.data)
       else console.warn('[shopify-bi] line-overview API failed:', results[1])
       if (results[2].status === 'fulfilled' && results[2].value.success) setFunnel(results[2].value.data)
@@ -250,10 +253,9 @@ export default function ShopifyBiTopPage() {
       if (results[5].status === 'fulfilled' && results[5].value.success) setTrafficSource(results[5].value.data)
       else console.warn('[shopify-bi] traffic-source API failed:', results[5])
     } catch (e) {
-      setError(`読み込み失敗: ${String(e)}`)
+      if (request === fetchingRef.current) setError(`読み込み失敗: ${String(e)}`)
     } finally {
-      fetchingRef.current = false
-      setLoading(false)
+      if (request === fetchingRef.current) setLoading(false)
     }
   }, [dataKey, range])
 
@@ -456,12 +458,8 @@ export default function ShopifyBiTopPage() {
   const periodLabel = period === 'custom' && range
     ? `${range.from} 〜 ${range.to}`
     : (periodLabelObj?.label ?? '')
-  const isOrderSyncStale = Boolean(
-    stats?.order_source === 'shopify_live' &&
-    stats.d1_latest_processed_at?.slice(0, 10) &&
-    range?.to &&
-    stats.d1_latest_processed_at.slice(0, 10) < range.to,
-  )
+  const isOrderSyncStale = stats?.order_source !== 'shopify_live' || stats.d1_aggregate_comparison?.matched !== true
+
 
   return (
     <div>
@@ -517,16 +515,19 @@ export default function ShopifyBiTopPage() {
             {stats && (
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 <KpiCard label={`${periodLabel} 注文数`} value={num(stats.order_count)} unit="件" color="blue" />
-                <KpiCard label={`${periodLabel} 売上`} value={yen(stats.total_revenue)} color="green" />
-                <KpiCard label={`${periodLabel} 顧客数`} value={num(stats.unique_customers)} unit="人" color="purple" />
-                <KpiCard label={`${periodLabel} LINE連携比率`} value={stats.order_count > 0 && typeof stats.line_linked_orders === 'number' ? `${((stats.line_linked_orders / stats.order_count) * 100).toFixed(1)}%` : '—'} color="pink" />
+                <KpiCard label={`${periodLabel} 注文合計（値引後）`} value={yen(stats.total_revenue)} color="green" />
+                <KpiCard label={`${periodLabel} 顧客ID確認数`} value={num(stats.unique_customers)} unit="人" color="purple" />
+                <KpiCard label={`${periodLabel} 確認済みLINE連携注文率（下限）`} value={stats.order_count > 0 && typeof stats.line_linked_orders === 'number' ? `${((stats.line_linked_orders / stats.order_count) * 100).toFixed(1)}%` : '—'} color="pink" />
               </div>
             )}
 
-            {isOrderSyncStale && (
+            {stats && (
               <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-                <p className="font-semibold">売上・注文数・顧客数はShopify実績を直接表示しています。</p>
-                <p className="mt-1 text-xs">LINE連携率、購入者内訳、F2・コホートは注文同期が {stats?.d1_latest_processed_at?.slice(0, 10)} で止まっているため、誤った「0」表示を避けて非表示にしています。</p>
+                <p className="font-semibold">{stats.order_source === 'shopify_live' ? 'Shopify注文スナップショット' : '注文台帳（暫定・最新照会未確認）'}</p>
+                {stats.d1_aggregate_comparison && !stats.d1_aggregate_comparison.matched && (
+                  <p className="mt-1 text-xs">台帳との差（台帳 − Shopify）：{stats.d1_aggregate_comparison.orders}件、{yen(stats.d1_aggregate_comparison.revenue)}。</p>
+                )}
+                <p className="mt-1 text-xs">注文合計は会計上の純売上とは異なります。{isOrderSyncStale ? '台帳の件数・金額が照合できないため、旧F2・コホート・購入者内訳等は非表示です。' : '件数・金額は一致していますが、個票の照合は未完了です。以下の旧F2・コホート・購入者内訳等は定義検証前の参考値です。現在のLINE連携は購入時点の連携や因果効果を証明しません。'}</p>
               </div>
             )}
 
@@ -1180,3 +1181,4 @@ function FunnelStat({ label, value, unit, sub, tone }: { label: string; value: s
     </div>
   )
 }
+

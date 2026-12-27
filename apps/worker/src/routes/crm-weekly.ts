@@ -20,330 +20,83 @@ import { getShopifyAdminToken } from '../utils/shopify-token.js';
 
 const crmWeekly = new Hono<Env>();
 
-type SalesRow = {
-  orderCount: number;
-  grossSales: number;
-  totalDiscounts: number;
-  netSales: number;
-  aov: number;
-  uniqueCustomers: number;
-};
+import { JP_SHOP, addDays, period, validDate, jstDate, orderWhere, d1SalesSelect, fromD1, fetchOrderSnapshot, summarizeOrders, type ReportOrder, type ReportPeriod } from '../services/reporting-kpis.js';
 
-type LiveOrder = {
-  id: number | string;
-  total_price?: string | number | null;
-  total_discounts?: string | number | null;
-  financial_status?: string | null;
-  cancelled_at?: string | null;
-  processed_at?: string | null;
-  customer?: { id?: number | string | null; email?: string | null } | null;
-  email?: string | null;
-};
 
-const SHOPIFY_API_VERSION = '2024-10';
-
-function isIncludedOrder(order: LiveOrder): boolean {
-  if (order.cancelled_at) return false;
-  const status = String(order.financial_status ?? '').toLowerCase();
-  return status !== 'refunded' && status !== 'voided';
+function parsePeriod(c: any): ReportPeriod | { error: string } {
+  const p = period(c.req.query('start'), c.req.query('end'));
+  if (!p) return { error: 'start, end は有効な YYYY-MM-DD で、開始日が終了日以前である必要があります' };
+  return p;
 }
 
-function jstDate(value: string): string {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(new Date(value));
-  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value;
-  return `${get('year')}-${get('month')}-${get('day')}`;
-}
-
-/**
- * Shopifyを正として期間内の注文を取得する。
- * 注文Webhookが一時的に止まっても、週次レポートだけはゼロ表示にしないための補完経路。
- */
-async function fetchLiveOrders(env: Env['Bindings'], start: string, endExclusive: string): Promise<LiveOrder[] | null> {
-  const token = await getShopifyAdminToken(env);
-  const domain = env.SHOPIFY_SHOP_DOMAIN;
-  if (!token || !domain) return null;
-
-  const params = new URLSearchParams({
-    status: 'any',
-    limit: '250',
-    order: 'processed_at asc',
-    processed_at_min: `${start}T00:00:00+09:00`,
-    processed_at_max: `${endExclusive}T00:00:00+09:00`,
-    fields: 'id,total_price,total_discounts,financial_status,cancelled_at,processed_at,email,customer',
-  });
-  let nextUrl: string | null = `https://${domain}/admin/api/${SHOPIFY_API_VERSION}/orders.json?${params}`;
-  const orders: LiveOrder[] = [];
-  let pages = 0;
-
-  while (nextUrl && pages < 20) {
-    pages += 1;
-    const response = await fetch(nextUrl, { headers: { 'X-Shopify-Access-Token': token } });
-    if (!response.ok) {
-      console.error('[crm-weekly] Shopify live order fetch failed:', response.status);
-      return null;
-    }
-    const body = await response.json() as { orders?: LiveOrder[] };
-    orders.push(...(body.orders ?? []).filter(isIncludedOrder));
-    const nextLink = (response.headers.get('link') ?? '')
-      .split(',')
-      .map((part) => part.trim())
-      .find((part) => part.includes('rel="next"'));
-    nextUrl = nextLink?.match(/<([^>]+)>/)?.[1] ?? null;
+/** One snapshot for summary and daily; never combine different sources into one total. */
+async function getSalesSnapshot(env: Env['Bindings'], p: ReportPeriod) {
+  const where = orderWhere(p.start, p.endExclusive, '', env.SHOPIFY_SHOP_DOMAIN ?? JP_SHOP);
+  const [summaryResult, dailyResult] = await env.DB.batch([
+    env.DB.prepare(`SELECT ${d1SalesSelect()} FROM shopify_orders WHERE ${where.sql}`).bind(...where.binds),
+    env.DB.prepare(`SELECT DATE(processed_at,'+9 hours') AS date, ${d1SalesSelect()}
+      FROM shopify_orders WHERE ${where.sql} GROUP BY DATE(processed_at,'+9 hours') ORDER BY date`).bind(...where.binds),
+  ]);
+  const d1Summary = fromD1(summaryResult.results[0]);
+  const d1Daily = dailyResult.results.map((row: any) => ({date: String(row.date), ...fromD1(row)}));
+  const token = await getShopifyAdminToken(env).catch(() => null);
+  const live = await fetchOrderSnapshot({domain: env.SHOPIFY_SHOP_DOMAIN ?? '', token: token ?? '', from:p.start, endExclusive:p.endExclusive});
+  const periodInfo = {start: p.start, end: p.end};
+  if(live.status !== 'complete') {
+    return {
+      summary: {...d1Summary, period:periodInfo, salesSource:'d1' as const, sourceStatus:live.reason, reconciliation:null},
+      rows:d1Daily, salesSource:'d1' as const,
+    };
   }
-  return orders;
-}
-
-function summarizeOrders(orders: LiveOrder[]): SalesRow {
-  const customerIds = new Set<string>();
-  let grossSales = 0;
-  let totalDiscounts = 0;
-  for (const order of orders) {
-    grossSales += Number(order.total_price ?? 0) || 0;
-    totalDiscounts += Number(order.total_discounts ?? 0) || 0;
-    const customerId = order.customer?.id ?? order.customer?.email ?? order.email;
-    if (customerId) customerIds.add(String(customerId).toLowerCase());
+  const sales = summarizeOrders(live.orders);
+  const byDate = new Map<string,ReportOrder[]>();
+  for(const o of live.orders) {
+    const day = jstDate(o.processed_at);
+    const group = byDate.get(day) ?? []; group.push(o); byDate.set(day,group);
   }
-  const orderCount = orders.length;
-  return {
-    orderCount,
-    grossSales,
-    totalDiscounts,
-    netSales: grossSales - totalDiscounts,
-    aov: orderCount > 0 ? Math.round(grossSales / orderCount) : 0,
-    uniqueCustomers: customerIds.size,
+  const rows = [...byDate.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([date,os])=>({date,...summarizeOrders(os)}));
+  // Aggregate reconciliation is visible; equality is not proof of per-order equality.
+  const reconciliation = {
+    d1OrderCount:d1Summary.orderCount, d1OrderTotal:d1Summary.grossSales,
+    orderCountDifference:d1Summary.orderCount-sales.orderCount,
+    orderTotalDifference:d1Summary.grossSales-sales.grossSales,
+    aggregateMatched:d1Summary.orderCount===sales.orderCount && d1Summary.grossSales===sales.grossSales,
   };
+  return {summary:{...sales,period:periodInfo,salesSource:'shopify_live' as const,sourceStatus:'complete',reconciliation},rows,salesSource:'shopify_live' as const};
 }
 
-// ---------------------------------------------------------------------------
-// 共通: 期間パース
-// ---------------------------------------------------------------------------
-function parsePeriod(c: any): { start: string; end: string; endExclusive: string } | { error: string } {
-  const start = c.req.query('start');
-  const end = c.req.query('end');
-  if (!start || !end) {
-    return { error: 'start, end クエリパラメータが必要です (例: start=2026-06-10&end=2026-06-16)' };
-  }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end)) {
-    return { error: 'start, end は YYYY-MM-DD 形式で指定してください' };
-  }
-  // end は包含 → 比較用には翌日 0:00 を使う
-  const endDate = new Date(end + 'T00:00:00Z');
-  endDate.setUTCDate(endDate.getUTCDate() + 1);
-  const endExclusive = endDate.toISOString().slice(0, 10);
-  return { start, end, endExclusive };
-}
-
-// ---------------------------------------------------------------------------
-// GET /api/crm-weekly/summary
-//   返り値: 期間のサマリー（販売合計・注文・AOV・割引比率）
-// ---------------------------------------------------------------------------
-crmWeekly.get('/api/crm-weekly/summary', async (c) => {
-  const p = parsePeriod(c);
-  if ('error' in p) return c.json({ success: false, error: p.error }, 400);
-
-  try {
-    const liveOrders = await fetchLiveOrders(c.env, p.start, p.endExclusive);
-    if (liveOrders) {
-      const sales = summarizeOrders(liveOrders);
-      return c.json({
-        success: true,
-        data: {
-          period: { start: p.start, end: p.end },
-          ...sales,
-          discountRatio:
-            sales.grossSales > 0 ? Number(((sales.totalDiscounts / sales.grossSales) * 100).toFixed(2)) : 0,
-          salesSource: 'shopify_live',
-        },
-      });
-    }
-
-    // 当該期間
-    const row = await c.env.DB.prepare(
-      `SELECT
-         COUNT(*)                                        AS order_count,
-         COALESCE(SUM(total_price), 0)                   AS gross_sales,
-         COALESCE(SUM(total_discounts), 0)               AS total_discounts,
-         COALESCE(SUM(total_price - COALESCE(total_discounts, 0)), 0) AS net_sales,
-         COALESCE(AVG(total_price), 0)                   AS aov,
-         COUNT(DISTINCT email)                           AS unique_customers
-       FROM shopify_orders
-       WHERE processed_at >= ? AND processed_at < ?
-         AND (cancelled_at IS NULL OR cancelled_at = '')`
-    )
-      .bind(p.start, p.endExclusive)
-      .first<any>();
-
-    const grossSales = Number(row?.gross_sales ?? 0);
-    const discount = Number(row?.total_discounts ?? 0);
-    const orderCount = Number(row?.order_count ?? 0);
-
-    return c.json({
-      success: true,
-      data: {
-        period: { start: p.start, end: p.end },
-        orderCount,
-        grossSales,
-        netSales: Number(row?.net_sales ?? 0),
-        totalDiscounts: discount,
-        discountRatio: grossSales > 0 ? Number(((discount / grossSales) * 100).toFixed(2)) : 0,
-        aov: orderCount > 0 ? Math.round(grossSales / orderCount) : 0,
-        uniqueCustomers: Number(row?.unique_customers ?? 0),
-        salesSource: 'd1',
-      },
-    });
-  } catch (err) {
-    console.error('GET /api/crm-weekly/summary error:', err);
-    return c.json({ success: false, error: 'Internal server error' }, 500);
-  }
+crmWeekly.get('/api/crm-weekly/snapshot', async c => {
+  const p=parsePeriod(c); if('error' in p) return c.json({success:false,error:p.error},400);
+  try { return c.json({success:true,data:await getSalesSnapshot(c.env,p)}); }
+  catch { return c.json({success:false,error:'注文スナップショットを検証できません'},503); }
 });
 
-// ---------------------------------------------------------------------------
-// GET /api/crm-weekly/daily
-//   返り値: 日別の売上・注文（同期間の前年同曜日も付与）
-// ---------------------------------------------------------------------------
-crmWeekly.get('/api/crm-weekly/daily', async (c) => {
-  const p = parsePeriod(c);
-  if ('error' in p) return c.json({ success: false, error: p.error }, 400);
-
-  try {
-    const liveOrders = await fetchLiveOrders(c.env, p.start, p.endExclusive);
-    if (liveOrders) {
-      const byDate = new Map<string, LiveOrder[]>();
-      for (const order of liveOrders) {
-        if (!order.processed_at) continue;
-        const date = jstDate(order.processed_at);
-        const rows = byDate.get(date) ?? [];
-        rows.push(order);
-        byDate.set(date, rows);
-      }
-      return c.json({
-        success: true,
-        data: {
-          period: { start: p.start, end: p.end },
-          rows: [...byDate.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, orders]) => ({
-            date,
-            ...summarizeOrders(orders),
-          })),
-          salesSource: 'shopify_live',
-        },
-      });
-    }
-
-    const res = await c.env.DB.prepare(
-      `SELECT
-         DATE(processed_at)                          AS date,
-         COUNT(*)                                    AS order_count,
-         COALESCE(SUM(total_price), 0)               AS gross_sales,
-         COALESCE(SUM(total_discounts), 0)           AS total_discounts,
-         COALESCE(AVG(total_price), 0)               AS aov
-       FROM shopify_orders
-       WHERE processed_at >= ? AND processed_at < ?
-         AND (cancelled_at IS NULL OR cancelled_at = '')
-       GROUP BY DATE(processed_at)
-       ORDER BY DATE(processed_at) ASC`
-    )
-      .bind(p.start, p.endExclusive)
-      .all<any>();
-
-    return c.json({
-      success: true,
-      data: {
-        period: { start: p.start, end: p.end },
-        rows: res.results.map((r) => ({
-          date: r.date,
-          orderCount: Number(r.order_count),
-          grossSales: Number(r.gross_sales),
-          totalDiscounts: Number(r.total_discounts),
-          aov: Math.round(Number(r.aov)),
-        })),
-      },
-    });
-  } catch (err) {
-    console.error('GET /api/crm-weekly/daily error:', err);
-    return c.json({ success: false, error: 'Internal server error' }, 500);
-  }
+crmWeekly.get('/api/crm-weekly/summary', async c => {
+  const p=parsePeriod(c); if('error' in p) return c.json({success:false,error:p.error},400);
+  try { const s=await getSalesSnapshot(c.env,p); return c.json({success:true,data:s.summary}); }
+  catch { return c.json({success:false,error:'注文スナップショットを検証できません'},503); }
 });
 
-// ---------------------------------------------------------------------------
-// GET /api/crm-weekly/trend
-//   返り値: 直近 N 週分（既定 4 週）の週次サマリー推移
-//   weeks=4 / endWeekStart=YYYY-MM-DD (= 最新週の開始日, 水曜推奨)
-// ---------------------------------------------------------------------------
-crmWeekly.get('/api/crm-weekly/trend', async (c) => {
-  const weeks = Math.min(Math.max(Number(c.req.query('weeks') ?? 4), 1), 12);
-  const endWeekStart = c.req.query('endWeekStart');
-  if (!endWeekStart || !/^\d{4}-\d{2}-\d{2}$/.test(endWeekStart)) {
-    return c.json(
-      { success: false, error: 'endWeekStart (YYYY-MM-DD) が必要です。最新週の開始日（水曜推奨）を指定' },
-      400
-    );
-  }
+crmWeekly.get('/api/crm-weekly/daily', async c => {
+  const p=parsePeriod(c); if('error' in p) return c.json({success:false,error:p.error},400);
+  try { const s=await getSalesSnapshot(c.env,p); return c.json({success:true,data:{period:s.summary.period,rows:s.rows,salesSource:s.salesSource}}); }
+  catch { return c.json({success:false,error:'注文スナップショットを検証できません'},503); }
+});
 
+crmWeekly.get('/api/crm-weekly/trend', async c => {
+  const weeks=Number(c.req.query('weeks') ?? 4);
+  const start=c.req.query('endWeekStart');
+  if(!validDate(start)||!Number.isInteger(weeks)||weeks<1||weeks>12)
+    return c.json({success:false,error:'有効な endWeekStart と weeks=1〜12 が必要です'},400);
   try {
-    const ranges: Array<{ label: string; start: string; endExclusive: string; end: string }> = [];
-    const baseDate = new Date(endWeekStart + 'T00:00:00Z');
-    for (let i = weeks - 1; i >= 0; i--) {
-      const s = new Date(baseDate);
-      s.setUTCDate(s.getUTCDate() - i * 7);
-      const e = new Date(s);
-      e.setUTCDate(e.getUTCDate() + 7); // exclusive
-      const endIncl = new Date(s);
-      endIncl.setUTCDate(endIncl.getUTCDate() + 6);
-      ranges.push({
-        label: s.toISOString().slice(0, 10),
-        start: s.toISOString().slice(0, 10),
-        endExclusive: e.toISOString().slice(0, 10),
-        end: endIncl.toISOString().slice(0, 10),
-      });
+    const trend=[];
+    for(let i=weeks-1;i>=0;i--){
+      const weekStart=addDays(start,-7*i), weekEnd=addDays(weekStart,6);
+      const s=await getSalesSnapshot(c.env,{start:weekStart,end:weekEnd,endExclusive:addDays(weekEnd,1)});
+      trend.push({...s.summary,weekStart,weekEnd});
     }
-
-    const trend: any[] = [];
-    for (const r of ranges) {
-      const liveOrders = await fetchLiveOrders(c.env, r.start, r.endExclusive);
-      if (liveOrders) {
-        const sales = summarizeOrders(liveOrders);
-        trend.push({
-          weekStart: r.start,
-          weekEnd: r.end,
-          ...sales,
-          discountRatio: sales.grossSales > 0 ? Number(((sales.totalDiscounts / sales.grossSales) * 100).toFixed(2)) : 0,
-        });
-        continue;
-      }
-      const row = await c.env.DB.prepare(
-        `SELECT
-           COUNT(*)                                AS order_count,
-           COALESCE(SUM(total_price), 0)           AS gross_sales,
-           COALESCE(SUM(total_discounts), 0)       AS total_discounts,
-           COALESCE(AVG(total_price), 0)           AS aov
-         FROM shopify_orders
-         WHERE processed_at >= ? AND processed_at < ?
-           AND (cancelled_at IS NULL OR cancelled_at = '')`
-      )
-        .bind(r.start, r.endExclusive)
-        .first<any>();
-      const gross = Number(row?.gross_sales ?? 0);
-      const discount = Number(row?.total_discounts ?? 0);
-      const orderCount = Number(row?.order_count ?? 0);
-      trend.push({
-        weekStart: r.start,
-        weekEnd: r.end,
-        orderCount,
-        grossSales: gross,
-        netSales: gross - discount,
-        totalDiscounts: discount,
-        discountRatio: gross > 0 ? Number(((discount / gross) * 100).toFixed(2)) : 0,
-        aov: orderCount > 0 ? Math.round(gross / orderCount) : 0,
-      });
-    }
-
-    return c.json({ success: true, data: { weeks: trend } });
-  } catch (err) {
-    console.error('GET /api/crm-weekly/trend error:', err);
-    return c.json({ success: false, error: 'Internal server error' }, 500);
-  }
+    return c.json({success:true,data:{weeks:trend}});
+  } catch { return c.json({success:false,error:'注文スナップショットを検証できません'},503); }
 });
 
 // ---------------------------------------------------------------------------
@@ -726,3 +479,4 @@ crmWeekly.post('/api/crm-weekly/migrate-manual-broadcasts', async (c) => {
 });
 
 export { crmWeekly };
+
