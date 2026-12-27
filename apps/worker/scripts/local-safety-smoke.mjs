@@ -28,7 +28,12 @@ try {
   writeFileSync(fixture, `
     CREATE TABLE staff_members (id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, api_key TEXT UNIQUE NOT NULL, api_key_hash TEXT, is_active INTEGER NOT NULL, last_used_at TEXT, key_expires_at TEXT);
     CREATE TABLE auth_audit_log (id TEXT PRIMARY KEY, kind TEXT, outcome TEXT, subject TEXT, path TEXT, method TEXT, country TEXT, ua_hash TEXT);
-    CREATE TABLE broadcasts (id TEXT PRIMARY KEY, status TEXT NOT NULL, scheduled_at TEXT);
+    CREATE TABLE broadcasts (id TEXT PRIMARY KEY, status TEXT NOT NULL, scheduled_at TEXT,
+      title TEXT NOT NULL DEFAULT 'Lab broadcast', message_type TEXT NOT NULL DEFAULT 'text', message_content TEXT NOT NULL DEFAULT 'Synthetic draft',
+      target_type TEXT NOT NULL DEFAULT 'all', target_tag_id TEXT, target_segment_id TEXT, target_friend_ids TEXT,
+      sent_at TEXT, total_count INTEGER DEFAULT 0, success_count INTEGER DEFAULT 0, failed_count INTEGER DEFAULT 0,
+      error_summary TEXT, created_at TEXT NOT NULL DEFAULT '2026-12-01', line_account_id TEXT, is_test INTEGER DEFAULT 0,
+      alt_text TEXT, archived_at TEXT, holdout_pct INTEGER DEFAULT 0);
     CREATE TABLE friend_scenarios (id TEXT PRIMARY KEY, status TEXT NOT NULL);
     CREATE TABLE staff_line_account_permissions (staff_member_id TEXT, line_account_id TEXT, account_role TEXT);
     INSERT INTO staff_line_account_permissions VALUES ('synthetic-staff','lab-a','operator');
@@ -45,7 +50,9 @@ try {
     CREATE TABLE friend_reminder_deliveries (friend_reminder_id TEXT, reminder_step_id TEXT);
     INSERT INTO staff_members (id,name,role,api_key,api_key_hash,is_active)
       VALUES ('synthetic-staff','Test staff','staff','revoked:synthetic-staff','${staffHash}',1);
-    INSERT INTO broadcasts VALUES ('future-broadcast','scheduled','2099-01-01T00:00:00Z'), ('overdue-broadcast','scheduled','2000-01-01T00:00:00Z');
+    INSERT INTO broadcasts (id,status,scheduled_at,line_account_id)
+      VALUES ('future-broadcast','scheduled','2099-01-01T00:00:00Z','lab-a'),
+             ('overdue-broadcast','scheduled','2000-01-01T00:00:00Z','lab-b');
     INSERT INTO friend_scenarios VALUES ('held-enrollment','paused');
   `);
   // Local D1 is isolated using a fresh persistence directory.
@@ -57,7 +64,7 @@ try {
   for (let i = 0; i < 60; i++) {
     if (worker.exitCode !== null) throw new Error('Local Worker stopped');
     try {
-      if ((await fetch(endpoint + '/openapi.json', { signal: AbortSignal.timeout(1000) })).ok) {
+      if ((await fetch(endpoint + '/openapi.json', { headers: {Connection:'close'}, signal: AbortSignal.timeout(1000) })).ok) {
         ready = true;
         break;
       }
@@ -65,13 +72,20 @@ try {
     await delay(500);
   }
   assert.ok(ready, 'local Worker did not start');
+  // Keep each synthetic HTTP request on a fresh connection: local Wrangler's
+  // proxy can lose reused connections and report misleading mid-request restarts.
+  // Do not retry any mutation or accept 503 responses.
   const request = async (path, method='GET', token, body) => {
-    const result = await fetch(endpoint + path, { method, headers: { ...(token ? {Authorization:'Bearer ' + token} : {}), ...(body ? {'Content-Type':'application/json'} : {}) }, ...(body ? {body:JSON.stringify(body)} : {}), signal: AbortSignal.timeout(10000) });
+    const result = await fetch(endpoint + path, { method, headers: { Connection:'close', ...(token ? {Authorization:'Bearer ' + token} : {}), ...(body ? {'Content-Type':'application/json'} : {}) }, ...(body ? {body:JSON.stringify(body)} : {}), signal: AbortSignal.timeout(10000) });
     const json = await result.json();
     return { status: result.status, ...json };
   };
   const base = '/api/emergency';
   assert.equal((await request(base + '/status')).status, 401);
+  assert.equal((await request(base + '/broadcast-status')).status, 401);
+  assert.equal((await request(base + '/status','GET',staff)).status, 403);
+  assert.deepEqual((await request(base + '/broadcast-status','GET',staff)).data, {paused:false});
+  assert.equal((await request(base + '/broadcast-status','POST',staff)).status, 403);
   assert.equal((await request(base + '/stop-broadcasts','POST',staff)).status, 403);
   let status = await request(base + '/status','GET',owner);
   assert.equal(status.status, 200);
@@ -82,6 +96,8 @@ try {
   assert.equal((await request(base + '/stop-broadcasts','POST',owner)).status, 200);
   status = await request(base + '/status','GET',owner);
   assert.equal(status.data.paused, true);
+  assert.deepEqual((await request(base + '/broadcast-status','GET',staff)).data, {paused:true});
+  assert.equal((await request('/api/emergency/status','GET',staff)).status,403);
   assert.equal(status.data.scheduledBroadcasts, 2, 'stop must preserve the reservation');
   assert.equal((await request(base + '/resume-broadcasts','POST',owner)).status, 400);
   assert.equal((await request(base + '/status','GET',owner)).data.paused, true);
@@ -90,6 +106,33 @@ try {
   status = await request(base + '/status','GET',owner);
   assert.equal(status.data.paused, false);
   assert.equal(status.data.scheduledBroadcasts, 2);
+  assert.deepEqual((await request(base + '/broadcast-status','GET',staff)).data, {paused:false});
+  assert.deepEqual((await request(base + '/broadcast-status','GET',owner)).data, {paused:false});
+  // Ordinary assigned-account staff workflow: list, create draft, edit, archive, delete.
+  // Never schedule, test-send or deliver a message in this smoke.
+  const ownBroadcasts = await request('/api/broadcasts?lineAccountId=lab-a','GET',staff);
+  assert.equal(ownBroadcasts.status,200);
+  assert.deepEqual(ownBroadcasts.data.map(x=>x.id),['future-broadcast']);
+  assert.equal((await request('/api/broadcasts?lineAccountId=lab-b','GET',staff)).status,403);
+  const draft = {title:'Synthetic draft', messageType:'text',messageContent:'Never send',targetType:'all',lineAccountId:'lab-a'};
+  assert.equal((await request('/api/broadcasts','POST',staff,{...draft,lineAccountId:'lab-b'})).status,403);
+  assert.equal((await request('/api/broadcasts','POST',staff,{...draft,lineAccountId:null})).status,403);
+  const created = await request('/api/broadcasts','POST',staff,draft);
+  assert.equal(created.status,201);
+  assert.equal(created.data.status,'draft');
+  const draftPath = '/api/broadcasts/' + created.data.id;
+  assert.equal((await request(draftPath,'GET',staff)).status,200);
+  assert.equal((await request(draftPath,'PUT',staff,{title:'Updated synthetic draft'})).data.title,'Updated synthetic draft');
+  assert.equal((await request(draftPath+'/archive','POST',staff)).status,200);
+  assert.equal((await request(draftPath+'/unarchive','POST',staff)).status,200);
+  assert.equal((await request(draftPath,'DELETE',staff)).status,200);
+  for (const [method,suffix,body] of [
+    ['PUT','',{title:'Rejected'}], ['POST','/archive'], ['POST','/unarchive'],
+    ['POST','/reset'], ['DELETE',''], ['POST','/send']
+  ]) {
+    assert.equal((await request('/api/broadcasts/overdue-broadcast'+suffix,method,staff,body)).status,403);
+  }
+  assert.equal((await request('/api/broadcasts/validate','POST',staff,{...draft,lineAccountId:'lab-b'})).status,403);
   // Exercise actual built Hono routes, not just helper functions.
   assert.equal((await request('/api/staff/me','GET',owner)).data.role, 'owner');
   assert.equal((await request('/api/staff/me','GET',staff)).data.role, 'staff');
@@ -107,7 +150,7 @@ try {
     const raw = JSON.stringify({id});
     const sig = valid ? createHmac('sha256',webhookSecret).update(raw).digest('base64') : 'invalid';
     const result = await fetch(endpoint+'/api/shopify/webhooks/orders-cancelled', {
-      method:'POST',headers:{'Content-Type':'application/json','X-Shopify-Hmac-Sha256':sig},body:raw,
+      method:'POST',headers:{Connection:'close','Content-Type':'application/json','X-Shopify-Hmac-Sha256':sig},body:raw,
       signal:AbortSignal.timeout(10000)
     });
     return { status: result.status, ...(await result.json()) };
@@ -123,7 +166,7 @@ try {
   status = await request(base+'/status','GET',owner);
   assert.equal(status.data.pointCancellationReviews,1);
   assert.equal(status.data.legacyPointRollbackBlocked,true);
-  console.log('Built Worker + local D1: auth, account isolation, scenarios/reminders, emergency stop/resume, signed Shopify cancellation, replay, and rollback warning passed. No integration credentials or external sends.');
+  console.log('Built Worker + local D1: auth, account isolation, scenarios/reminders, emergency stop/resume, staff broadcast draft and account boundaries, signed Shopify cancellation, replay, and rollback warning passed. No integration credentials or external sends.');
 } finally {
   if (worker && worker.exitCode === null) {
     worker.kill('SIGTERM');

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { createApi, validateContext, versionFingerprint, LEASE_SECONDS } from './recovery-lease.mjs';
+import { createApi, validateContext, leaseFingerprint, isSafeWork, LEASE_SECONDS } from './recovery-lease.mjs';
 
 const PATH = '.github/workflows/release-recovery-lease.yml';
 const SHA = /^[0-9a-f]{40}$/i;
@@ -16,7 +16,7 @@ export async function verifyReleaseLease({env, request=fetch, now=()=>Math.floor
   need(env.GITHUB_REPOSITORY==='yasuhidekoizumi-afk/line-crm' && env.GH_TOKEN, 'LEASE_CONTEXT_MISSING');
   const runId=env.RECOVERY_RUN_ID;
   need(/^[1-9][0-9]{0,15}$/.test(runId??'') && Number.isSafeInteger(Number(runId)), 'LEASE_RUN_ID_REQUIRED');
-  const fingerprint=versionFingerprint(env.APPROVED_PREVIOUS_VERSION);
+  const fingerprint=leaseFingerprint(env);
   const base='https://api.github.com/repos/'+env.GITHUB_REPOSITORY+'/actions/';
   async function json(path) {
     try {
@@ -59,13 +59,14 @@ export async function verifyReleaseLease({env, request=fetch, now=()=>Math.floor
 export async function verifyBeforeDeploy({env,config,request=fetch,now}) {
   const verified=validateContext({...env,CRM_PRODUCTION_CONFIG_JSON:JSON.stringify(config)},'preflight');
   const api=createApi({env,config:verified,request});
-  // Fixed read-only query, no PII returned or displayed. Reject all nonzero categories.
-  const safety=await api.safety();
-  need(Object.values(safety).every(v=>Number.isSafeInteger(v)&&v===0),'LEASE_UNSAFE_D1_WORK');
+  // Fixed read-only query, no PII returned or displayed. Check the selected policy.
   // Check the live Worker and Cron again rather than relying on a previous step.
   need(await api.version()===env.APPROVED_PREVIOUS_VERSION,'LEASE_PREVIOUS_VERSION_CHANGED');
+  await api.verifyCheckpoint(env.APPROVED_PREVIOUS_VERSION);
   need((await api.crons()).length===0&&await api.watchdog()==='disabled_manually','LEASE_SCHEDULERS_NOT_PAUSED');
   await api.noWatchdogRuns();
+  const safety=await api.safety();
+  need(isSafeWork(safety,{mode:api.mode}),'LEASE_UNSAFE_D1_WORK');
   return verifyReleaseLease({env,request,now});
 }
 if (process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)) {

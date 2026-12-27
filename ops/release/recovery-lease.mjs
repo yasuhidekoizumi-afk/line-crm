@@ -9,6 +9,22 @@ export function versionFingerprint(version) {
   if (!VERSION.test(version ?? '')) throw new Error('PREVIOUS_VERSION_REQUIRED');
   return createHash('sha256').update(version.toLowerCase(), 'utf8').digest('hex');
 }
+// First deployed safety-aware source; compatible releases must preserve its ancestry.
+export const COMPATIBLE_BASELINE_SHA = '6b78aff5167d2e317a6e1bec8c1d3896133a82b6';
+export function releasePolicy(env) {
+  const mode = env.RELEASE_MODE || 'legacy';
+  const previousSha = env.APPROVED_PREVIOUS_SHA || '';
+  require(mode === 'legacy' || mode === 'compatible', 'INVALID_RELEASE_MODE');
+  require(mode === 'compatible' ? SHA.test(previousSha) : previousSha === '', 'INVALID_PREVIOUS_SOURCE');
+  return {mode, previousSha};
+}
+export function leaseFingerprint(env) {
+  const {mode, previousSha} = releasePolicy(env);
+  const version = env.APPROVED_PREVIOUS_VERSION;
+  const legacy = versionFingerprint(version);
+  return mode === 'legacy' ? legacy :
+    createHash('sha256').update('compatible:' + version.toLowerCase() + ':' + previousSha.toLowerCase()).digest('hex');
+}
 export const ORIGINAL_CRONS = Object.freeze(['* * * * *', '0 * * * *', '0 0 * * *']);
 export const LEASE_SECONDS = 60 * 60;
 const WATCHDOG = 'scheduled-broadcast-watchdog.yml';
@@ -30,6 +46,29 @@ export const SAFETY_SQL = `SELECT
  (SELECT COUNT(*) FROM loyalty_points WHERE balance<0 OR limited_balance<0) AS negative_balances,
  (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('friend_reminder_delivery_claims','friend_reminder_delivery_holds','loyalty_cancellation_reviews')) AS new_safety_tables;`;
 
+// The safety tables are expected after the first upgrade. Only confirmed historical
+// claims are harmless; holds and cancellation reviews require separate resolution.
+export const COMPATIBLE_SAFETY_SQL = SAFETY_SQL.slice(0,-1) + `,
+ (SELECT COUNT(*) FROM friend_reminder_delivery_claims cl
+  WHERE NOT EXISTS (SELECT 1 FROM friend_reminder_deliveries d
+    WHERE d.friend_reminder_id=cl.friend_reminder_id AND d.reminder_step_id=cl.reminder_step_id)) AS unresolved_claims,
+ (SELECT COUNT(*) FROM friend_reminder_delivery_holds) AS reminder_holds,
+ (SELECT COUNT(*) FROM loyalty_cancellation_reviews) AS cancellation_reviews,
+ (SELECT COUNT(*) FROM friend_scenarios WHERE status='held') AS scenario_holds,
+ (SELECT COUNT(*) FROM email_flow_enrollments WHERE status='held') AS email_holds,
+ (SELECT COUNT(*) FROM email_campaigns WHERE status='held') AS campaign_holds;`;
+const COMPATIBLE_KEYS = [...SAFETY_KEYS, 'unresolved_claims', 'reminder_holds',
+  'cancellation_reviews', 'scenario_holds', 'email_holds', 'campaign_holds'];
+export function isSafeWork(state, {mode='legacy', allowRunningCron=false}={}) {
+  if (!['legacy','compatible'].includes(mode)) return false;
+  const keys = mode === 'compatible' ? COMPATIBLE_KEYS : SAFETY_KEYS;
+  if (!state || Object.keys(state).length !== keys.length) return false;
+  return keys.every(k =>
+    Number.isSafeInteger(state?.[k]) && state[k] >= 0 &&
+    ((allowRunningCron && k === 'running_cron') ||
+    state[k] === (mode === 'compatible' && k === 'new_safety_tables' ? 3 : 0)));
+}
+
 function require(condition, code) {
   if (!condition) throw new Error(code);
 }
@@ -44,6 +83,7 @@ export function validateContext(env, mode) {
   require(VERSION.test(env.APPROVED_PREVIOUS_VERSION ?? ''), 'PREVIOUS_VERSION_REQUIRED');
   require(/^[\w.-]+\/[\w.-]+$/.test(env.GITHUB_REPOSITORY ?? '') &&
     env.GH_TOKEN && env.CLOUDFLARE_API_TOKEN && /^[0-9a-f]{32}$/i.test(env.CLOUDFLARE_ACCOUNT_ID ?? ''), 'MISSING_CONTEXT');
+  releasePolicy(env);
   let config;
   try { config = JSON.parse(env.CRM_PRODUCTION_CONFIG_JSON ?? ''); }
   catch { throw new Error('INVALID_PRIVATE_CONFIG'); }
@@ -63,6 +103,7 @@ export function validateContext(env, mode) {
 }
 
 export function createApi({env, config, request = fetch}) {
+  const policy = releasePolicy(env);
   const cf = 'https://api.cloudflare.com/client/v4/accounts/' + encodeURIComponent(config.account_id);
   const cfScript = cf + '/workers/scripts/' + encodeURIComponent(config.name);
   const gh = 'https://api.github.com/repos/' + env.GITHUB_REPOSITORY + '/actions/workflows/';
@@ -81,10 +122,28 @@ export function createApi({env, config, request = fetch}) {
     } catch { throw new Error('UPSTREAM_API_FAILED_' + stage); }
   }
   const cloud = (path, method = 'GET', body) => call(path, env.CLOUDFLARE_API_TOKEN, method, body, false,
-    path.endsWith('/deployments') ? 'CF_DEPLOYMENTS' : path.endsWith('/schedules') ? 'CF_SCHEDULES' : 'CF_D1_QUERY');
+    path.endsWith('/deployments') ? 'CF_DEPLOYMENTS' : path.endsWith('/schedules') ? 'CF_SCHEDULES' : path.includes('/versions/') ? 'CF_VERSION_SOURCE' : 'CF_D1_QUERY');
   const github = (path, method = 'GET', noContent = false) => call(gh + path, env.GH_TOKEN, method, undefined, noContent,
     path.includes('/runs?') ? 'GH_RUNS' : path.endsWith('/enable') ? 'GH_ENABLE' : 'GH_WATCHDOG');
+  const verifyAncestry = async (base, head) => {
+    require(SHA.test(base) && SHA.test(head), 'INVALID_SOURCE_SHA');
+    const data = await call('https://api.github.com/repos/' + env.GITHUB_REPOSITORY + '/compare/' + base + '...' + head,
+      env.GH_TOKEN, 'GET', undefined, false, 'GH_COMPARE');
+    require(['ahead','identical'].includes(data.status) && data.behind_by === 0 &&
+      data.merge_base_commit?.sha === base && data.base_commit?.sha === base, 'SOURCE_LINEAGE_UNVERIFIED');
+  };
   return {
+    mode: policy.mode,
+    async verifyCheckpoint(expectedVersion) {
+      if (policy.mode === 'legacy') return;
+      require(expectedVersion === env.APPROVED_PREVIOUS_VERSION, 'CHECKPOINT_VERSION_MISMATCH');
+      const data = await cloud(cf + '/workers/workers/' + encodeURIComponent(config.name) + '/versions/' + encodeURIComponent(expectedVersion));
+      require(data.success === true && data.result?.id === expectedVersion &&
+        data.result.annotations?.['workers/message'] === 'GitHub main ' + policy.previousSha,
+        'CHECKPOINT_SOURCE_UNVERIFIED');
+      await verifyAncestry(COMPATIBLE_BASELINE_SHA, policy.previousSha);
+      await verifyAncestry(policy.previousSha, env.APPROVED_SHA);
+    },
     async version() {
       const d = await cloud(cfScript + '/deployments');
       const v = d.result?.deployments?.[0]?.versions;
@@ -118,12 +177,13 @@ export function createApi({env, config, request = fetch}) {
       }
     },
     async safety() {
-      const data = await cloud(cf + '/d1/database/' + encodeURIComponent(config.d1_databases[0].database_id) + '/query', 'POST', {sql: SAFETY_SQL});
+      const data = await cloud(cf + '/d1/database/' + encodeURIComponent(config.d1_databases[0].database_id) + '/query', 'POST', {sql: policy.mode === 'compatible' ? COMPATIBLE_SAFETY_SQL : SAFETY_SQL});
       const result = data.result;
       require(data.success === true && Array.isArray(result) && result.length === 1 &&
         result[0].success === true && Array.isArray(result[0].results) && result[0].results.length === 1, 'D1_UNVERIFIED');
       const row = result[0].results[0];
-      require(SAFETY_KEYS.every(key => Number.isSafeInteger(row?.[key]) && row[key] >= 0), 'D1_UNVERIFIED');
+      const keys = policy.mode === 'compatible' ? COMPATIBLE_KEYS : SAFETY_KEYS;
+      require(row && Object.keys(row).length === keys.length && keys.every(key => Number.isSafeInteger(row[key]) && row[key] >= 0), 'D1_UNVERIFIED');
       return row;
     },
     async restoreCrons() {
@@ -138,10 +198,11 @@ export function createApi({env, config, request = fetch}) {
 
 async function sameVersion(api, expected) {
   require(await api.version() === expected, 'VERSION_CHANGED_NO_AUTO_RECOVERY');
+  if (api.mode === 'compatible') await api.verifyCheckpoint(expected);
 }
 async function safeWork(api, {allowRunningCron}) {
   const state = await api.safety();
-  require(SAFETY_KEYS.every(k => (allowRunningCron && k === 'running_cron') || state[k] === 0), 'UNSAFE_PENDING_WORK_NO_AUTO_RECOVERY');
+  require(isSafeWork(state, {mode:api.mode, allowRunningCron}), 'UNSAFE_PENDING_WORK_NO_AUTO_RECOVERY');
 }
 function requireKnownSubset(crons) {
   require(Array.isArray(crons) && new Set(crons).size === crons.length &&
@@ -159,7 +220,7 @@ export async function preflight(api, previous) {
 }
 
 // Called by the independent hosted runner after the lease expires. Restore only
-// the exact recorded baseline on the exact legacy Worker. Never roll back code,
+// the exact recorded baseline on the exact approved Worker. Never roll back code,
 // restore D1, send messages, or resume an unverified new Worker.
 export async function recover(api, previous, {deadline, now = () => Math.floor(Date.now()/1000)}) {
   require(Number.isSafeInteger(deadline) && deadline > 0 && now() >= deadline, 'LEASE_NOT_EXPIRED');
@@ -175,6 +236,8 @@ export async function recover(api, previous, {deadline, now = () => Math.floor(D
   await sameVersion(api, previous);
   await api.noDeployments();
   require(equalCrons(await api.crons(), crons) && await api.watchdog() === watcher, 'STATE_CHANGED_DURING_CHECK');
+  await api.noWatchdogRuns();
+  await safeWork(api, {allowRunningCron: false});
   if (!equalCrons(crons)) {
     // On ambiguous transport failure, verify the changed state; never blindly retry.
     try { await api.restoreCrons(); } catch { /* readback below is authoritative */ }
@@ -205,7 +268,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       await preflight(api, env.APPROVED_PREVIOUS_VERSION);
       const deadline = Math.floor(Date.now()/1000) + LEASE_SECONDS;
       require(env.GITHUB_OUTPUT, 'OUTPUT_UNAVAILABLE');
-      appendFileSync(env.GITHUB_OUTPUT, 'deadline=' + deadline + '\nprevious_fingerprint=' + versionFingerprint(env.APPROVED_PREVIOUS_VERSION) + '\n');
+      appendFileSync(env.GITHUB_OUTPUT, 'deadline=' + deadline + '\nprevious_fingerprint=' + leaseFingerprint(env) + '\n');
       console.log('Baseline read-only verification passed.');
     } else {
       require(env.LEASE_INTENT === 'arm', 'LEASE_NOT_ARMED');

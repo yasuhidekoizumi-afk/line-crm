@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'preflight = read-only; rehearsal = isolated inert targets only; arm = recover unchanged legacy scheduler settings after 60 minutes'
+        description: 'preflight = read-only; rehearsal = isolated inert targets only; arm = recover unchanged verified scheduler settings after 60 minutes'
         required: true
         type: choice
         default: preflight
@@ -11,6 +11,16 @@ on:
       approved_sha:
         description: 'Exact main commit containing this reviewed recovery workflow'
         required: true
+        type: string
+      release_mode:
+        description: 'legacy = first transition only; compatible = verified safety-aware checkpoint'
+        required: true
+        type: choice
+        default: legacy
+        options: [legacy, compatible]
+      approved_previous_sha:
+        description: 'Exact previous deployed GitHub main SHA (required in compatible mode; blank for legacy)'
+        required: false
         type: string
       approved_previous_version:
         description: 'Exact currently active production Worker UUID'
@@ -42,6 +52,8 @@ jobs:
         env:
           APPROVED_SHA: ${{ inputs.approved_sha }}
           APPROVED_PREVIOUS_VERSION: ${{ inputs.approved_previous_version }}
+          RELEASE_MODE: ${{ inputs.release_mode }}
+          APPROVED_PREVIOUS_SHA: ${{ inputs.approved_previous_sha }}
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -85,11 +97,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Restore only when legacy version and safety checks match
+      - name: Restore only when unchanged version and safety checks match
         if: inputs.mode == 'arm'
         env:
           APPROVED_SHA: ${{ inputs.approved_sha }}
           APPROVED_PREVIOUS_VERSION: ${{ inputs.approved_previous_version }}
+          RELEASE_MODE: ${{ inputs.release_mode }}
+          APPROVED_PREVIOUS_SHA: ${{ inputs.approved_previous_sha }}
           LEASE_INTENT: ${{ inputs.mode }}
           LEASE_DEADLINE: ${{ needs.preflight.outputs.deadline }}
           GH_TOKEN: ${{ github.token }}

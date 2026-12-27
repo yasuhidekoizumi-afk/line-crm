@@ -1,11 +1,12 @@
 'use client'
 
-import { useState, useEffect, useCallback, useMemo, Suspense } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import type { Tag } from '@line-crm/shared'
-import { api, type ApiBroadcast, type ApiBroadcastDetail, type ApiBroadcastHoldoutReport, type EmergencyStatus } from '@/lib/api'
+import { api, type ApiBroadcast, type ApiBroadcastDetail, type ApiBroadcastHoldoutReport } from '@/lib/api'
 import { fermentApi, type Segment } from '@/lib/ferment-api'
+import { settleBroadcastPageResources } from '@/lib/broadcast-page-resources'
 import { useAccount } from '@/contexts/account-context'
 import ConfirmDialog from '@/components/confirm-dialog'
 import PageHeader from '@/components/ui/page-header'
@@ -391,7 +392,9 @@ function BroadcastsPageInner() {
   const [broadcasts, setBroadcasts] = useState<ApiBroadcast[]>([])
   const [tags, setTags] = useState<Array<Tag & { friendCount: number }>>([])
   const [segments, setSegments] = useState<Segment[]>([])
-  const [emergencyStatus, setEmergencyStatus] = useState<EmergencyStatus | null>(null)
+  const [emergencyStatus, setEmergencyStatus] = useState<{ paused: boolean } | null>(null)
+  const [safetyUnavailable, setSafetyUnavailable] = useState(false)
+  const loadSequence = useRef(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   // 即座にスケルトンプレフィル → Gemini 結果が来たら上書き
@@ -511,6 +514,7 @@ function BroadcastsPageInner() {
   }, [searchInput])
 
   const load = useCallback(async () => {
+    const sequence = ++loadSequence.current
     setLoading(true)
     setError('')
     try {
@@ -518,7 +522,7 @@ function BroadcastsPageInner() {
       const from = range === '0'
         ? undefined
         : new Date(Date.now() - Number(range) * 86_400_000 + 9 * 3_600_000).toISOString().slice(0, 10)
-      const [broadcastsRes, tagsRes, segmentsRes, emergencyRes] = await Promise.all([
+      const [broadcastsRes, tagsRes, segmentsRes, emergencyRes] = await settleBroadcastPageResources(
         api.broadcasts.list({
           accountId: selectedAccountId || undefined,
           archived: 'all',
@@ -528,19 +532,52 @@ function BroadcastsPageInner() {
         }),
         api.tags.listWithCount(),
         fermentApi.segments.list(),
-        api.emergency.status(),
-      ])
-      if (broadcastsRes.success) {
-        setBroadcasts(broadcastsRes.data)
-        setListMeta(broadcastsRes.meta ?? null)
-      } else setError(broadcastsRes.error)
-      if (tagsRes.success) setTags(tagsRes.data)
-      if (segmentsRes.success && segmentsRes.data) setSegments(segmentsRes.data)
-      if (emergencyRes.success) setEmergencyStatus(emergencyRes.data)
+        api.emergency.broadcastStatus(),
+      )
+      // アカウントや検索条件を切り替えた後、古い応答で上書きしない。
+      if (sequence !== loadSequence.current) return
+      const failures: string[] = []
+      if (broadcastsRes.status === 'fulfilled' && broadcastsRes.value.success) {
+        setBroadcasts(broadcastsRes.value.data)
+        setListMeta(broadcastsRes.value.meta ?? null)
+      } else {
+        setBroadcasts([])
+        setListMeta(null)
+        failures.push('配信一覧')
+      }
+      if (tagsRes.status === 'fulfilled' && tagsRes.value.success) {
+        setTags(tagsRes.value.data)
+      } else {
+        setTags([])
+        failures.push('タグ')
+      }
+      if (segmentsRes.status === 'fulfilled' && segmentsRes.value.success && segmentsRes.value.data) {
+        setSegments(segmentsRes.value.data)
+      } else {
+        setSegments([])
+        failures.push('セグメント')
+      }
+      if (emergencyRes.status === 'fulfilled' && emergencyRes.value.success) {
+        setEmergencyStatus(emergencyRes.value.data)
+        setSafetyUnavailable(false)
+      } else {
+        // 不明を「停止していない」と扱わない。実際の送信判定は引き続き Worker が行う。
+        setEmergencyStatus(null)
+        setSafetyUnavailable(true)
+      }
+      if (failures.length) setError(failures.join('・') + 'の読み込みに失敗しました。再読み込みしてください。')
     } catch {
-      setError('データの読み込みに失敗しました。もう一度お試しください。')
+      if (sequence === loadSequence.current) {
+        setBroadcasts([])
+        setListMeta(null)
+        setTags([])
+        setSegments([])
+        setEmergencyStatus(null)
+        setSafetyUnavailable(true)
+        setError('データの読み込みに失敗しました。もう一度お試しください。')
+      }
     } finally {
-      setLoading(false)
+      if (sequence === loadSequence.current) setLoading(false)
     }
   }, [selectedAccountId, searchQuery, range, targetFilter])
 
@@ -848,11 +885,14 @@ function BroadcastsPageInner() {
         <div className="mb-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
           <div className="font-semibold">LINE配信は緊急停止中です</div>
           <div className="mt-1">
-            予約済みの配信は、予約日時を過ぎても送信されません。解除する場合は「緊急コントロール」で安全状態を確認してください。
+            予約済みの配信は、予約日時を過ぎても送信されません。解除が必要な場合は管理者に確認してください。
           </div>
-          <div className="mt-2 text-xs text-red-700">
-            現在のリスク: {emergencyStatus.riskLevel} / 直近ブロック・解除: {emergencyStatus.recentUnfollows}件 / 予約中: {emergencyStatus.scheduledBroadcasts}件
-          </div>
+        </div>
+      )}
+
+      {safetyUnavailable && (
+        <div role="status" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+          配信の停止状態を確認できません。下書きの編集は可能ですが、送信前に管理者へ確認してください。
         </div>
       )}
 

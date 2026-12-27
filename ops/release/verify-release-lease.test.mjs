@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { versionFingerprint } from './recovery-lease.mjs';
+import { versionFingerprint, leaseFingerprint, COMPATIBLE_BASELINE_SHA } from './recovery-lease.mjs';
 import { verifyReleaseLease, verifyBeforeDeploy } from './verify-release-lease.mjs';
 
 const sha='b'.repeat(40), prior='11111111-1111-4111-8111-111111111111';
@@ -88,4 +88,31 @@ test('reject a nonproduction Worker name before any D1 read',async()=>{
  const f=fixture();
  await assert.rejects(verifyBeforeDeploy({env,config:{...config,name:'oryzae-line-crm-test'},...f}),/INVALID_PRODUCTION_TARGET/);
  assert.deepEqual(f.calls,[]);
+});
+
+const compatibleEnv={...env,RELEASE_MODE:'compatible',APPROVED_PREVIOUS_SHA:COMPATIBLE_BASELINE_SHA};
+const compatibleSafety={...safety,new_safety_tables:3,unresolved_claims:0,reminder_holds:0,cancellation_reviews:0,scenario_holds:0,email_holds:0,campaign_holds:0};
+function compatibleVerifier(options={}){
+ const f=fixture({wait:{name:'lease-wait-'+leaseFingerprint(compatibleEnv)+'-'+(t+1800)},safetyRow:compatibleSafety,...options});
+ const request=async(url,init)=>{
+   if(url.endsWith('/versions/'+prior))return json({success:true,result:{id:prior,annotations:{'workers/message':'GitHub main '+COMPATIBLE_BASELINE_SHA}}});
+   if(url.includes('/compare/')){
+     const [base,head]=url.split('/compare/')[1].split('...');
+     return json({status:base===head?'identical':'ahead',behind_by:0,base_commit:{sha:base},merge_base_commit:{sha:base}});
+   }
+   return f.request(url,init);
+ };
+ return {...f,request};
+}
+test('compatible deploy verifies same checkpoint and required safety tables',async()=>{
+ assert.equal((await verifyBeforeDeploy({env:compatibleEnv,config,...compatibleVerifier()})).remaining,1800);
+});
+test('compatible deploy rejects legacy lease even with same Worker UUID',async()=>{
+ await assert.rejects(verifyReleaseLease({env:compatibleEnv,...fixture()}),/LEASE_PREVIOUS_VERSION_MISMATCH/);
+ await assert.rejects(verifyReleaseLease({env,...compatibleVerifier()}),/LEASE_PREVIOUS_VERSION_MISMATCH/);
+});
+test('compatible deploy rejects unresolved claim or review or hold',async()=>{
+ for(const key of ['unresolved_claims','cancellation_reviews','reminder_holds','email_holds','campaign_holds','scenario_holds']){
+   await assert.rejects(verifyBeforeDeploy({env:compatibleEnv,config,...compatibleVerifier({safetyRow:{...compatibleSafety,[key]:1}})}),/LEASE_UNSAFE_D1_WORK/);
+ }
 });
