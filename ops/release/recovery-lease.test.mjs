@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ORIGINAL_CRONS, SAFETY_SQL, preflight, recover, createApi, validateContext } from './recovery-lease.mjs';
+import { ORIGINAL_CRONS, SAFETY_SQL, COMPATIBLE_SAFETY_SQL, COMPATIBLE_BASELINE_SHA, leaseFingerprint, isSafeWork, preflight, recover, createApi, validateContext } from './recovery-lease.mjs';
 
 const PREVIOUS = '11111111-1111-4111-8111-111111111111';
 const NEW = '22222222-2222-4222-8222-222222222222';
@@ -252,4 +252,122 @@ test('API failures identify only the fixed upstream stage without URL, body, or 
   await assert.rejects(api.safety(),{message:'UPSTREAM_API_FAILED_CF_D1_QUERY'});
   await assert.rejects(api.watchdog(),{message:'UPSTREAM_API_FAILED_GH_WATCHDOG'});
   await assert.rejects(api.noDeployments(),{message:'UPSTREAM_API_FAILED_GH_RUNS'});
+});
+
+const compatibleClear=()=>({...clear(),new_safety_tables:3,unresolved_claims:0,reminder_holds:0,cancellation_reviews:0,scenario_holds:0,email_holds:0,campaign_holds:0});
+function compatibleFixture(options={}){
+  const f=fixture({safety:compatibleClear(),...options});
+  f.api.mode='compatible';
+  f.api.verifyCheckpoint=async()=>{};
+  return f;
+}
+test('compatible preflight and timeout recovery accept expected tables only on verified unchanged checkpoint',async()=>{
+  const f=compatibleFixture({crons:ORIGINAL_CRONS,watcher:'active'});
+  assert.equal(await preflight(f.api,PREVIOUS),'READY');
+  assert.deepEqual(f.state.writes,[]);
+  f.state.crons=[];f.state.watcher='disabled_manually';
+  assert.equal(await recover(f.api,PREVIOUS,options),'RESTORED');
+  assert.deepEqual(f.state.writes,['cron','watchdog']);
+});
+for(const [key,value] of [['new_safety_tables',0],['new_safety_tables',2],['unresolved_claims',1],['reminder_holds',1],
+  ['cancellation_reviews',1],['scenario_holds',1],['email_holds',1],['campaign_holds',1],['sending',1],['webhook_unresolved',1],['unresolved_claims',undefined]]){
+  test('compatible policy rejects '+key+'='+value+' before writes',async()=>{
+    const f=compatibleFixture({safety:{...compatibleClear(),[key]:value}});
+    await assert.rejects(recover(f.api,PREVIOUS,options),/UNSAFE_PENDING_WORK/);
+    assert.deepEqual(f.state.writes,[]);
+  });
+}
+test('compatible recovery refuses checkpoint mismatch and changed live version',async()=>{
+  const f=compatibleFixture();
+  f.api.verifyCheckpoint=async()=>{throw Error('CHECKPOINT_SOURCE_UNVERIFIED');};
+  await assert.rejects(recover(f.api,PREVIOUS,options),/CHECKPOINT_SOURCE_UNVERIFIED/);
+  assert.deepEqual(f.state.writes,[]);
+  const g=compatibleFixture({version:NEW});
+  await assert.rejects(recover(g.api,PREVIOUS,options),/VERSION_CHANGED/);
+  assert.deepEqual(g.state.writes,[]);
+});
+test('compatible lease fingerprint binds both checkpoint and mode; invalid mode/source refused',()=>{
+  const {env}=context();
+  const e={...env,RELEASE_MODE:'compatible',APPROVED_PREVIOUS_SHA:COMPATIBLE_BASELINE_SHA};
+  assert.notEqual(leaseFingerprint(e),leaseFingerprint(env));
+  assert.notEqual(leaseFingerprint(e),leaseFingerprint({...e,APPROVED_PREVIOUS_SHA:'c'.repeat(40)}));
+  assert.throws(()=>leaseFingerprint({...e,RELEASE_MODE:'legacy'}),/INVALID_PREVIOUS_SOURCE/);
+  assert.throws(()=>leaseFingerprint({...env,RELEASE_MODE:'compatible'}),/INVALID_PREVIOUS_SOURCE/);
+  assert.throws(()=>leaseFingerprint({...env,RELEASE_MODE:'unknown'}),/INVALID_RELEASE_MODE/);
+});
+test('compatible API verifies version annotation and both ancestry relations via exact read-only endpoints',async()=>{
+  const {env,config}=context();const e={...env,RELEASE_MODE:'compatible',APPROVED_PREVIOUS_SHA:COMPATIBLE_BASELINE_SHA};
+  for(const fail of ['none','annotation','lineage','version','bad-schema']){
+    const calls=[];
+    const response=data=>new Response(JSON.stringify(data));
+    const request=async(url,init)=>{
+      calls.push({url,method:init.method});
+      if(url.endsWith('/versions/'+PREVIOUS))return response({success:true,result:{
+        id:fail==='version'?NEW:PREVIOUS,annotations:{'workers/message':'GitHub main '+(fail==='annotation'?'c'.repeat(40):e.APPROVED_PREVIOUS_SHA)}}});
+      if(url.includes('/compare/')){
+        const [base,head]=url.split('/compare/')[1].split('...');
+        return response({status:fail==='lineage'?'diverged':base===head?'identical':'ahead',
+          behind_by:fail==='lineage'?1:0,base_commit:{sha:base},merge_base_commit:{sha:base}});
+      }
+      if(url.endsWith('/query')){
+        assert.equal(JSON.parse(init.body).sql,COMPATIBLE_SAFETY_SQL);
+        return response({success:true,result:[{success:true,results:[fail==='bad-schema'?clear():compatibleClear()]}]});
+      }
+      throw Error('unexpected endpoint');
+    };
+    const api=createApi({env:e,config,request});
+    if(fail==='none'||fail==='bad-schema'){
+      await api.verifyCheckpoint(PREVIOUS);
+      if(fail==='none')assert.ok(isSafeWork(await api.safety(),{mode:'compatible'}));
+      else await assert.rejects(api.safety(),/D1_UNVERIFIED/);
+      assert.equal(calls.filter(c=>c.url.includes('/compare/')).length,2);
+    }else await assert.rejects(api.verifyCheckpoint(PREVIOUS),/CHECKPOINT_SOURCE_UNVERIFIED|SOURCE_LINEAGE_UNVERIFIED/);
+    assert.ok(calls.every(c=>c.method==='GET'||c.url.endsWith('/query')));
+  }
+});
+test('compatible SQL in isolated SQLite detects unresolved claims but permits confirmed history',async()=>{
+  const {spawnSync}=await import('node:child_process');
+  const python=`
+import json, sqlite3, sys
+db=sqlite3.connect(":memory:")
+db.executescript("""
+CREATE TABLE broadcasts(status TEXT, scheduled_at TEXT);
+CREATE TABLE friend_scenarios(status TEXT);
+CREATE TABLE friend_reminders(status TEXT);
+CREATE TABLE email_campaigns(status TEXT);
+CREATE TABLE email_flow_enrollments(status TEXT);
+CREATE TABLE cron_execution_logs(status TEXT);
+CREATE TABLE webhook_inbox(status TEXT);
+CREATE TABLE loyalty_points(balance INTEGER, limited_balance INTEGER);
+CREATE TABLE friend_reminder_delivery_claims(friend_reminder_id TEXT, reminder_step_id TEXT);
+CREATE TABLE friend_reminder_deliveries(friend_reminder_id TEXT, reminder_step_id TEXT);
+CREATE TABLE friend_reminder_delivery_holds(friend_reminder_id TEXT, reminder_step_id TEXT);
+CREATE TABLE loyalty_cancellation_reviews(order_id TEXT);
+INSERT INTO friend_reminder_delivery_claims VALUES ('a','one');
+INSERT INTO friend_reminder_deliveries VALUES ('a','one');
+""")
+db.row_factory=sqlite3.Row
+sql=sys.stdin.read()
+print(json.dumps(dict(db.execute(sql).fetchone())))
+db.executescript("""
+INSERT INTO friend_reminder_delivery_claims VALUES ('a','two');
+INSERT INTO friend_reminder_delivery_holds VALUES ('a','two');
+INSERT INTO loyalty_cancellation_reviews VALUES ('order');
+INSERT INTO friend_scenarios VALUES ('held');
+INSERT INTO email_campaigns VALUES ('held');
+INSERT INTO email_flow_enrollments VALUES ('held');
+""")
+print(json.dumps(dict(db.execute(sql).fetchone())))
+db.execute("DROP TABLE friend_reminder_delivery_holds")
+try:
+ db.execute(sql)
+except sqlite3.OperationalError:
+ print("missing table rejected")
+`;
+  const result=spawnSync('python3',['-c',python],{input:COMPATIBLE_SAFETY_SQL,encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr);
+  const [before,after,missing]=result.stdout.trim().split('\n');
+  assert.deepEqual(JSON.parse(before),compatibleClear());
+  assert.deepEqual(JSON.parse(after),{...compatibleClear(),unresolved_claims:1,reminder_holds:1,cancellation_reviews:1,scenario_holds:1,email_holds:1,campaign_holds:1});
+  assert.equal(missing,'missing table rejected');
 });

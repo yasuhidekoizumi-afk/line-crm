@@ -7,6 +7,16 @@ on:
         description: 'Exact verified main commit SHA'
         required: true
         type: string
+      release_mode:
+        description: 'legacy = first transition only; compatible = verified safety-aware checkpoint'
+        required: true
+        type: choice
+        default: legacy
+        options: [legacy, compatible]
+      approved_previous_sha:
+        description: 'Exact previous deployed GitHub main SHA (required in compatible mode; blank for legacy)'
+        required: false
+        type: string
       approved_previous_version:
         description: 'Full active Cloudflare version UUID recorded before deployment'
         required: true
@@ -48,6 +58,8 @@ jobs:
         env:
           APPROVED_SHA: ${{ inputs.approved_sha }}
           APPROVED_PREVIOUS_VERSION: ${{ inputs.approved_previous_version }}
+          RELEASE_MODE: ${{ inputs.release_mode }}
+          APPROVED_PREVIOUS_SHA: ${{ inputs.approved_previous_sha }}
           RECOVERY_RUN_ID: ${{ inputs.recovery_run_id }}
           GH_TOKEN: ${{ github.token }}
         run: node ops/release/verify-release-lease.mjs lease
@@ -86,6 +98,8 @@ jobs:
       - name: Verify independently paused schedulers and previous version
         env:
           APPROVED_PREVIOUS_VERSION: ${{ inputs.approved_previous_version }}
+          RELEASE_MODE: ${{ inputs.release_mode }}
+          APPROVED_PREVIOUS_SHA: ${{ inputs.approved_previous_sha }}
           MAINTENANCE_VERIFIED: ${{ inputs.maintenance_verified }}
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -96,6 +110,8 @@ jobs:
         env:
           APPROVED_SHA: ${{ inputs.approved_sha }}
           APPROVED_PREVIOUS_VERSION: ${{ inputs.approved_previous_version }}
+          RELEASE_MODE: ${{ inputs.release_mode }}
+          APPROVED_PREVIOUS_SHA: ${{ inputs.approved_previous_sha }}
           RECOVERY_RUN_ID: ${{ inputs.recovery_run_id }}
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -119,6 +135,8 @@ jobs:
       - name: Verify schedulers remain paused after deployment
         env:
           APPROVED_PREVIOUS_VERSION: ${{ inputs.approved_previous_version }}
+          RELEASE_MODE: ${{ inputs.release_mode }}
+          APPROVED_PREVIOUS_SHA: ${{ inputs.approved_previous_sha }}
           MAINTENANCE_VERIFIED: ${{ inputs.maintenance_verified }}
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
