@@ -97,6 +97,9 @@ jobs:
           VITE_CALENDAR_CONNECTION_ID: dummy-calendar-connection
           WRANGLER_SEND_METRICS: 'false'
 
+      - name: Broadcast page partial-loading regression tests
+        run: node --experimental-strip-types --test apps/web/tests/broadcast-page-resources.test.mjs
+
       - name: Web build
         run: pnpm --filter web build
         env:

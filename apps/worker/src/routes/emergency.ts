@@ -13,10 +13,26 @@ const emergency = new Hono<Env>();
 // 全アカウントに影響する操作はグローバル管理者のみ。
 emergency.use("/api/emergency/*", async (c, next) => {
   const staff = c.get("staff");
-  if (!staff || !["owner", "admin"].includes(staff.role)) {
+  if (!staff) return c.json({ success: false, error: 'Unauthorized' }, 401);
+  // 配信業務に必要な停止フラグだけを認証済みスタッフにも公開する。
+  // 詳細な全社状況・停止/再開は従来どおり管理者限定。
+  if (c.req.method === 'GET' && c.req.path === '/api/emergency/broadcast-status'
+      && ['owner', 'admin', 'staff'].includes(staff.role)) return next();
+  if (!["owner", "admin"].includes(staff.role)) {
     return c.json({ success: false, error: "管理者権限が必要です" }, 403);
   }
   return next();
+});
+
+// 画面表示用の最小限の読み取り API。顧客情報・予約数・全社リスク詳細は返さない。
+emergency.get('/api/emergency/broadcast-status', async (c) => {
+  try {
+    const paused = await areLineBroadcastsPaused(c.env.DB);
+    return c.json({ success: true, data: { paused } });
+  } catch (err) {
+    console.error('GET /api/emergency/broadcast-status error:', err);
+    return c.json({ success: false, error: 'Internal server error' }, 500);
+  }
 });
 
 emergency.get('/api/emergency/status', async (c) => {

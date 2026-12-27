@@ -296,6 +296,7 @@ export const api = {
     status: () => fetchApi<ApiResponse<SystemStatus>>('/api/system/status'),
   },
   emergency: {
+    broadcastStatus: () => fetchApi<ApiResponse<{ paused: boolean }>>('/api/emergency/broadcast-status'),
     status: () => fetchApi<ApiResponse<EmergencyStatus>>('/api/emergency/status'),
     stopBroadcasts: () => fetchApi<ApiResponse<{ paused: boolean; unscheduledBroadcasts: number }>>('/api/emergency/stop-broadcasts', { method: 'POST' }),
     resumeBroadcasts: (acknowledgePendingDeliveries: boolean) => fetchApi<ApiResponse<{ paused: boolean }>>('/api/emergency/resume-broadcasts', { method: 'POST', body: JSON.stringify({ acknowledgePendingDeliveries }) }),

@@ -18,7 +18,7 @@ import { normalizeHoldoutPct } from '../utils/broadcast-holdout.js';
 import { detectClaimWarnings, extractTextForValidation, extractUrls, findTooLongText } from '../utils/broadcast-preflight.js';
 import { getSegmentLineUserIds, getSegmentAudienceBreakdown } from '@line-crm/db';
 import type { Env } from '../index.js';
-import { accessibleLineAccountIds, requireLineAccountAccess } from '../middleware/account-access.js';
+import { accessibleLineAccountIds, requireLineAccountAccess, requireScopedAccess } from '../middleware/account-access.js';
 
 const broadcasts = new Hono<Env>();
 
@@ -719,6 +719,8 @@ broadcasts.post('/api/broadcasts/:id/archive', async (c) => {
     if (!existing) {
       return c.json({ success: false, error: 'Broadcast not found' }, 404);
     }
+    const denied = await requireScopedAccess(c, existing.line_account_id);
+    if (denied) return denied;
     const updated = await updateBroadcast(c.env.DB, id, { archived_at: new Date().toISOString() });
     return c.json({ success: true, data: updated ? serializeBroadcast(updated) : null });
   } catch (err) {
@@ -735,6 +737,8 @@ broadcasts.post('/api/broadcasts/:id/unarchive', async (c) => {
     if (!existing) {
       return c.json({ success: false, error: 'Broadcast not found' }, 404);
     }
+    const denied = await requireScopedAccess(c, existing.line_account_id);
+    if (denied) return denied;
     const updated = await updateBroadcast(c.env.DB, id, { archived_at: null });
     return c.json({ success: true, data: updated ? serializeBroadcast(updated) : null });
   } catch (err) {
@@ -1025,6 +1029,10 @@ broadcasts.post('/api/broadcasts', async (c) => {
       holdoutPct?: number | null;
     }>();
 
+    // 通常の配信業務は担当アカウントのスタッフに限定。全社管理者は旧データも扱える。
+    const denied = await requireScopedAccess(c, body.lineAccountId);
+    if (denied) return denied;
+
     if (!body.title || !body.messageType || !body.messageContent || !body.targetType) {
       return c.json(
         { success: false, error: 'title, messageType, messageContent, and targetType are required' },
@@ -1153,6 +1161,9 @@ broadcasts.post('/api/broadcasts/validate', async (c) => {
       lineAccountId?: string | null;
     }>();
 
+    const denied = await requireScopedAccess(c, body.lineAccountId);
+    if (denied) return denied;
+
     const blocks: Array<{ code: string; message: string }> = [];
     const warnings: Array<{ code: string; message: string }> = [];
 
@@ -1275,9 +1286,12 @@ broadcasts.post('/api/broadcasts/test-send', async (c) => {
     }
 
     const lineAccountId = body.lineAccountId ?? friend.line_account_id ?? null;
-    if (lineAccountId) {
-      const denied = await requireLineAccountAccess(c, lineAccountId);
-      if (denied) return denied;
+    const denied = await requireScopedAccess(c, lineAccountId);
+    if (denied) return denied;
+    const friendDenied = await requireScopedAccess(c, friend.line_account_id);
+    if (friendDenied) return friendDenied;
+    if (lineAccountId !== friend.line_account_id) {
+      return c.json({ success: false, error: '異なるLINEアカウントの友だちには送信できません' }, 403);
     }
 
     const client = await resolveBroadcastLineClient(c.env.DB, c.env.LINE_CHANNEL_ACCESS_TOKEN, {
@@ -1311,6 +1325,8 @@ broadcasts.put('/api/broadcasts/:id', async (c) => {
     if (!existing) {
       return c.json({ success: false, error: 'Broadcast not found' }, 404);
     }
+    const denied = await requireScopedAccess(c, existing.line_account_id);
+    if (denied) return denied;
 
     if (existing.status !== 'draft' && existing.status !== 'scheduled') {
       return c.json({ success: false, error: 'Only draft or scheduled broadcasts can be updated' }, 400);
@@ -1483,6 +1499,8 @@ broadcasts.post('/api/broadcasts/:id/reset', async (c) => {
     if (!existing) {
       return c.json({ success: false, error: 'Broadcast not found' }, 404);
     }
+    const denied = await requireScopedAccess(c, existing.line_account_id);
+    if (denied) return denied;
     // 送信完了済みは原則リセット不可（二重送信の危険）。
     // ただし「1件も届かず、失敗が記録されている」配信は復旧させる（429等の全滅ケース）。
     // 同日重複除外で0件だった配信（failed_count=0）は意図的な未送信なので対象外。
@@ -1505,6 +1523,10 @@ broadcasts.post('/api/broadcasts/:id/reset', async (c) => {
 broadcasts.delete('/api/broadcasts/:id', async (c) => {
   try {
     const id = c.req.param('id');
+    const existing = await getBroadcastById(c.env.DB, id);
+    if (!existing) return c.json({ success: false, error: 'Broadcast not found' }, 404);
+    const denied = await requireScopedAccess(c, existing.line_account_id);
+    if (denied) return denied;
     await deleteBroadcast(c.env.DB, id);
     return c.json({ success: true, data: null });
   } catch (err) {
@@ -1522,6 +1544,8 @@ broadcasts.post('/api/broadcasts/:id/send', async (c) => {
     if (!existing) {
       return c.json({ success: false, error: 'Broadcast not found' }, 404);
     }
+    const denied = await requireScopedAccess(c, existing.line_account_id);
+    if (denied) return denied;
 
     if (existing.status === 'sending' || existing.status === 'sent') {
       return c.json({ success: false, error: 'Broadcast is already sent or sending' }, 400);
