@@ -72,7 +72,7 @@ jobs:
         run: node --experimental-strip-types --test apps/worker/tests/marketing-consent.test.mjs apps/worker/tests/loyalty-cancellation.test.mjs apps/worker/tests/account-access-safety.test.mjs apps/worker/tests/shopify-identity.test.mjs apps/worker/tests/ferment-flow-safety.test.mjs
 
       - name: Reporting KPI and identity regression tests
-        run: node --experimental-strip-types --test apps/worker/tests/reporting-kpis.test.mjs apps/worker/tests/reporting-step2b.test.mjs
+        run: node --experimental-strip-types --test apps/worker/tests/reporting-kpis.test.mjs apps/worker/tests/reporting-step2b.test.mjs apps/worker/tests/reporting-step2d.test.mjs
 
       - name: Maintenance-window fail-closed regression tests
         run: node --test apps/worker/tests/maintenance-window.test.mjs
