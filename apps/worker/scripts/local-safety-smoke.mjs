@@ -89,7 +89,12 @@ try {
   // proxy can lose reused connections and report misleading mid-request restarts.
   // Do not retry any mutation or accept 503 responses.
   const request = async (path, method='GET', token, body) => {
+    // Pace only this local synthetic harness so the dev proxy can finish
+    // closing the prior connection. Every request is still made exactly once.
+    await delay(150);
     const result = await fetch(endpoint + path, { method, headers: { Connection:'close', ...(token ? {Authorization:'Bearer ' + token} : {}), ...(body ? {'Content-Type':'application/json'} : {}) }, ...(body ? {body:JSON.stringify(body)} : {}), signal: AbortSignal.timeout(10000) });
+    assert.ok((result.headers.get('content-type') ?? '').includes('application/json'),
+      `Local smoke returned non-JSON HTTP ${result.status} for ${method}; no request was retried`);
     const json = await result.json();
     return { status: result.status, ...json };
   };
