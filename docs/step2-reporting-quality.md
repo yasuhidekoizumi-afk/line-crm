@@ -96,3 +96,8 @@ standalone refunds/gaps and out-of-order webhook behavior on isolated data,
 and the query-cost budget with representative synthetic history. Confirm
 all integration and UI builds at the draft head; no deployment, historical
 repair, consent sync, notification or point replay until separate approval.
+
+- For currently eligible orders the Shopify total_price (before refund
+  deductions) and current_total_price (current value after adjustments) are
+  separate. If any current total is absent or invalid, the latter is unknown;
+  D1 does not invent a current amount. Neither is net sales or cash receipts.

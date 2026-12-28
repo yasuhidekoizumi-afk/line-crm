@@ -26,6 +26,7 @@ interface Summary {
   orderCount: number
   grossSales: number
   netSales: number | null
+  currentOrderTotal?: number | null
   totalDiscounts: number
   discountRatio: number
   aov: number
@@ -483,7 +484,8 @@ export default function CrmWeeklyPage() {
               <section className="mb-8">
                 <h2 className="text-lg font-bold text-gray-900 mb-3">現在有効な対象注文（現時点の状況）</h2>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                  <Card label="注文合計（値引後）" value={yen(summary.grossSales)} />
+                  <Card label="注文合計（返金控除前）" value={yen(summary.grossSales)} />
+                  <Card label="現時点の注文合計（返金等反映）" value={summary.currentOrderTotal == null ? '未確認' : yen(summary.currentOrderTotal)} />
                   <Card label="商品小計（値引後）" value={summary.productSubtotal == null ? '未確認' : yen(summary.productSubtotal)} />
                   <Card label="注文数" value={num(summary.orderCount) + '件'} />
                   <Card label="平均客単価 (AOV)" value={yen(summary.aov)} />
@@ -506,7 +508,7 @@ export default function CrmWeeklyPage() {
                     ? 'Shopifyの最新注文データを表示中です。'
                     : '注文台帳データを表示中です。Shopifyへの最新照会に失敗した場合は数値が遅れることがあります。'}
                 </p>
-                <p className="mt-2 text-xs text-gray-500">注文時の金額（JPY）です。取消・全額返金・既知のテスト注文を除外します。後日返金・税・送料等を調整した会計上の純売上やShopify売上レポートとは異なります。値引率は値引額 ÷（注文合計＋値引額）。</p>
+                <p className="mt-2 text-xs text-gray-500">対象注文の金額（JPY）です。取消・全額返金・既知のテスト注文を除外します。返金控除前の注文合計と、返金・編集等を反映した現時点の注文合計は別指標です。どちらも会計上の純売上や着金額とは異なります。値引率は値引額 ÷（注文合計＋値引額）。</p>
                 {summary.reconciliation?.recordAudit && (
                   <div className={`mt-3 rounded-md border p-3 text-sm ${summary.reconciliation.recordAudit.status === 'complete' && summary.reconciliation.recordAudit.recordMatched ? 'bg-green-50 border-green-200 text-green-900' : 'bg-amber-50 border-amber-300 text-amber-900'}`}>
                     {summary.reconciliation.recordAudit.status !== 'complete' ? '個票照合は未完了。集計値のみを確認しています。'

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { reconcileOrders, ledgerReconciliationQuery } from '../src/services/reporting-reconciliation.ts';
-import { orderWhere, fetchOrderSnapshot } from '../src/services/reporting-kpis.ts';
+import { orderWhere, fetchOrderSnapshot, summarizeOrders } from '../src/services/reporting-kpis.ts';
 import { cancellationProjection, CANCELLATION_UPDATE_SQL } from '../src/services/reporting-order-cancellation.ts';
 import { matureCohortSql } from '../src/services/reporting-cohort.ts';
 import { probeConsentRead } from '../src/services/consent-sync-diagnostic.ts';
@@ -121,4 +121,10 @@ test('actual order upsert SQL cannot resurrect a cancelled order or store a new 
   assert.equal(row.cancelled_at,'2026-12-22T04:00:00Z');assert.equal(row.financial_status,'refunded');assert.equal(row.raw_payload,'{"test":true}');
   assert.match(source,/typeof order\.test === 'boolean' \? JSON\.stringify\(\{test:order\.test\}\) : null/);
   db.close();
+});
+
+test('current adjusted total is separate; missing price cannot become zero',()=>{
+  const a=summarizeOrders([live(1,{total_price:2000,current_total_price:1400}),live(2,{total_price:500,current_total_price:500})]);
+  assert.equal(a.grossSales,2500);assert.equal(a.currentOrderTotal,1900);assert.equal(a.netSales,null);
+  assert.equal(summarizeOrders([live(1),live(2,{current_total_price:500})]).currentOrderTotal,null);
 });

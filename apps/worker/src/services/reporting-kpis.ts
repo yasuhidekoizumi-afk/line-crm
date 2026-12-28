@@ -6,7 +6,7 @@ export type ReportPeriod = { start: string; end: string; endExclusive: string };
 export type ReportOrder = {
   id: string | number; processed_at: string; currency: string;
   test?: boolean; cancelled_at?: string | null; financial_status?: string | null;
-  total_price: string | number; subtotal_price: string | number | null;
+  total_price: string | number; current_total_price?: string | number | null; subtotal_price: string | number | null;
   total_discounts: string | number; customer?: { id?: string | number | null } | null;
 };
 export function validDate(value: unknown): value is string {
@@ -39,18 +39,20 @@ export function ratio(numerator: number, denominator: number, digits = 2): numbe
   return denominator > 0 ? Number((numerator / denominator * 100).toFixed(digits)) : 0;
 }
 export function summarizeOrders(orders: ReportOrder[]) {
-  let total = 0, discounts = 0, subtotal = 0, subtotalComplete = true;
+  let total = 0, discounts = 0, subtotal = 0, subtotalComplete = true, currentTotal=0, currentTotalComplete=true;
   const customers = new Set<string>();
   for (const order of orders) {
     const a = money(order.total_price), d = money(order.total_discounts), s = money(order.subtotal_price);
     if (a === null || d === null) throw new Error('Invalid order amounts');
     total += a; discounts += d;
+    const current=money(order.current_total_price);
+    if(current===null)currentTotalComplete=false;else currentTotal+=current;
     if (s === null) subtotalComplete = false; else subtotal += s;
     // An email or name is not a reliable customer identity.
     if (order.customer?.id != null && String(order.customer.id).trim()) customers.add(String(order.customer.id));
   }
   return {
-    orderCount: orders.length, grossSales: total, netSales: null,
+    orderCount: orders.length, grossSales: total, netSales: null, currentOrderTotal: currentTotalComplete ? currentTotal : null,
     productSubtotal: subtotalComplete ? subtotal : null,
     totalDiscounts: discounts, discountRatio: ratio(discounts, total + discounts),
     aov: orders.length ? Math.round(total / orders.length) : 0,
@@ -85,7 +87,7 @@ export function fromD1(row: any) {
   const count = Number(row.order_count), total = count ? money(row.order_total) : 0, discounts = count ? money(row.discounts) : 0;
   if (total === null || discounts === null || !Number.isSafeInteger(count) || count < 0) throw new Error('Invalid D1 snapshot');
   return {
-    orderCount: count, grossSales: total, netSales: null, productSubtotal: money(row.subtotal),
+    orderCount: count, grossSales: total, netSales: null, currentOrderTotal: null, productSubtotal: money(row.subtotal),
     totalDiscounts: discounts, discountRatio: ratio(discounts, total + discounts),
     aov: count ? Math.round(total / count) : 0, uniqueCustomers: Number(row.unique_customers),
     metricDefinition: ORDER_METRIC,
@@ -98,7 +100,7 @@ export async function fetchOrderSnapshot(options: { domain: string; token: strin
   if (!domain || !token || !/^[a-z0-9-]+\.myshopify\.com$/i.test(domain)) return { status:'unavailable',reason:'shopify_config' };
   const path = '/admin/api/2024-10/orders.json';  // existing read-only path; API migration separate
   const origin = 'https://' + domain;
-  const fields = 'id,processed_at,total_price,subtotal_price,total_discounts,financial_status,cancelled_at,currency,test,customer';
+  const fields = 'id,processed_at,total_price,current_total_price,subtotal_price,total_discounts,financial_status,cancelled_at,currency,test,customer';
   const query = new URLSearchParams({status:'any',limit:'250',order:'processed_at asc',fields});
   if (from) query.set('processed_at_min',from+'T00:00:00+09:00');
   if (endExclusive) query.set('processed_at_max',endExclusive+'T00:00:00+09:00');
