@@ -72,6 +72,19 @@ try {
     await delay(500);
   }
   assert.ok(ready, 'local Worker did not start');
+  // Wrangler's local dev proxy may still be settling/rebuilding immediately
+  // after the first ready response. Require a short stable readiness window
+  // before the first synthetic mutation. This does not retry any mutation,
+  // skip a safety assertion, or treat a 503 as success.
+  for (let i = 0; i < 3; i++) {
+    await delay(1000);
+    assert.equal(worker.exitCode, null, 'local Worker exited while settling');
+    const health = await fetch(endpoint + '/openapi.json', {
+      headers: {Connection:'close'}, signal: AbortSignal.timeout(3000),
+    });
+    assert.equal(health.status, 200, 'local Worker did not remain ready');
+    await health.arrayBuffer();
+  }
   // Keep each synthetic HTTP request on a fresh connection: local Wrangler's
   // proxy can lose reused connections and report misleading mid-request restarts.
   // Do not retry any mutation or accept 503 responses.
