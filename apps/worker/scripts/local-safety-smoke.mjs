@@ -1,13 +1,39 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { resolve, dirname, relative, isAbsolute, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+// Use the exact generated validation config, not an implicit config redirect.
+// Never permit a remotely provisioned binding or an unbuilt entrypoint.
+const redirectPath = resolve(root,'.wrangler/deploy/config.json');
+const redirect = JSON.parse(readFileSync(redirectPath,'utf8'));
+assert.equal(typeof redirect.configPath,'string');
+const configPath = resolve(dirname(redirectPath),redirect.configPath);
+const config = JSON.parse(readFileSync(configPath,'utf8'));
+assert.equal(config.name,'crm-local-validation');
+assert.equal(config.workers_dev,false);
+assert.equal(config.preview_urls,false);
+assert.equal(config.account_id ?? '','');
+assert.equal(config.triggers?.crons?.length ?? 0,0);
+assert.equal(config.routes?.length ?? 0,0);
+assert.equal(config.d1_databases?.length,1);
+assert.equal(config.d1_databases[0].binding,'DB');
+assert.equal(config.d1_databases[0].database_id,'00000000-0000-4000-8000-000000000001');
+assert.equal(config.d1_databases[0].database_name,'crm-validation-synthetic');
+assert.equal(Object.keys(config.vars ?? {}).length,0);
+assert.equal(config.r2_buckets?.length ?? 0,0);
+assert.equal(Object.keys(config.env ?? {}).length,0);
+assert.notEqual(config.d1_databases[0].remote,true);
+assert.equal(config.services?.length ?? 0,0);
+assert.equal(typeof config.main,'string');
+const entry = resolve(dirname(configPath),config.main);
+const rel = relative(resolve(root,'dist'),entry);
+assert.ok(rel&&!rel.startsWith('..')&&!isAbsolute(rel)&&['.js','.mjs'].includes(extname(entry))&&statSync(entry).isFile(),'expected built validation Worker');
 const temp = mkdtempSync(resolve(tmpdir(), 'crm-local-smoke-'));
 const owner = 'synthetic-owner-' + randomBytes(16).toString('hex');
 const staff = 'lh_' + randomBytes(16).toString('hex');
@@ -56,8 +82,8 @@ try {
     INSERT INTO friend_scenarios VALUES ('held-enrollment','paused');
   `);
   // Local D1 is isolated using a fresh persistence directory.
-  run(['d1','execute','DB','--local','--file',fixture,'--persist-to',temp]);
-  worker = spawn('pnpm', ['exec','wrangler','dev','--local','--ip','127.0.0.1','--port','8799','--persist-to',temp,'--var','API_KEY:' + owner,'--var','SHOPIFY_WEBHOOK_SECRET:' + webhookSecret], {
+  run(['d1','execute','DB','--config',configPath,'--local','--file',fixture,'--persist-to',temp]);
+  worker = spawn('pnpm', ['exec','wrangler','dev','--config',configPath,'--no-bundle','--local','--ip','127.0.0.1','--port','8799','--persist-to',temp,'--var','API_KEY:' + owner,'--var','SHOPIFY_WEBHOOK_SECRET:' + webhookSecret], {
     cwd: root, stdio: 'inherit', env: { ...process.env, WRANGLER_SEND_METRICS: 'false' },
   });
   let ready = false;
@@ -89,9 +115,6 @@ try {
   // proxy can lose reused connections and report misleading mid-request restarts.
   // Do not retry any mutation or accept 503 responses.
   const request = async (path, method='GET', token, body) => {
-    // Pace only this local synthetic harness so the dev proxy can finish
-    // closing the prior connection. Every request is still made exactly once.
-    await delay(150);
     const result = await fetch(endpoint + path, { method, headers: { Connection:'close', ...(token ? {Authorization:'Bearer ' + token} : {}), ...(body ? {'Content-Type':'application/json'} : {}) }, ...(body ? {body:JSON.stringify(body)} : {}), signal: AbortSignal.timeout(10000) });
     assert.ok((result.headers.get('content-type') ?? '').includes('application/json'),
       `Local smoke returned non-JSON HTTP ${result.status} for ${method}; no request was retried`);
