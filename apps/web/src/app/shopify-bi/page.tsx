@@ -142,7 +142,7 @@ export default function ShopifyBiTopPage() {
   const [trafficSource, setTrafficSource] = useState<TrafficSourceRow[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [recomputing, setRecomputing] = useState(false)
+  const [showLegacy, setShowLegacy] = useState(false)
   const [dataKey, setDataKey] = useState(0)
   const fetchingRef = useRef(0)
 
@@ -232,7 +232,7 @@ export default function ShopifyBiTopPage() {
         setStats(orderStats)
         // 売上はShopify実績を表示できても、LINE紐付け・F2はD1の注文同期が前提。
         // 同期遅延中に「0」と見せないため、これらの集計は表示しない。
-        if (orderStats.order_source !== 'shopify_live' || orderStats.d1_aggregate_comparison?.matched !== true) {
+        if (!showLegacy || orderStats.order_source !== 'shopify_live' || orderStats.d1_aggregate_comparison?.matched !== true) {
           setLineOverview(null)
           setFunnel([])
           setCohort([])
@@ -257,33 +257,21 @@ export default function ShopifyBiTopPage() {
     } finally {
       if (request === fetchingRef.current) setLoading(false)
     }
-  }, [dataKey, range])
+  }, [dataKey, range, showLegacy])
 
   useEffect(() => { if (range) fetchAll() }, [fetchAll, range])
 
   const handlePeriodClick = (val: string) => {
+    setShowLegacy(false)
     setPeriod(val)
     if (val !== 'custom') setDataKey((k) => k + 1)
   }
 
   const handleCustomApply = () => {
     if (customFrom && customTo) {
+      setShowLegacy(false)
       setPeriod('custom')
       setDataKey((k) => k + 1)
-    }
-  }
-
-  const handleRecompute = async () => {
-    if (!range || loading || stats?.order_source !== 'shopify_live' || stats.d1_aggregate_comparison?.matched !== true) return
-    setRecomputing(true)
-    const request = fetchingRef.current
-    try {
-      await fetchApi<{ success: boolean }>(`/api/customer-journey/recompute`, { method: 'POST' })
-      if (request === fetchingRef.current) await fetchAll()
-    } catch (e) {
-      setError(`再計算失敗: ${String(e)}`)
-    } finally {
-      setRecomputing(false)
     }
   }
 
@@ -458,13 +446,10 @@ export default function ShopifyBiTopPage() {
         <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
           <div>
             <h1 className="text-xl sm:text-2xl font-bold text-ink">📊 売上分析（Shopify BI）</h1>
-            <p className="text-sm text-gray-500 mt-1">CRM活動 × Shopify購入 のアトリビューション。月次の経営判断起点。</p>
+            <p className="text-sm text-gray-500 mt-1">Shopify注文スナップショットと検証用の顧客分析。</p>
           </div>
           <div className="flex items-center gap-2">
-            <button onClick={handleRecompute} disabled={recomputing || loading || !range || isOrderSyncStale}
-              className="px-3 py-1.5 text-sm rounded-md border border-gray-300 bg-white hover:bg-gray-50 disabled:opacity-50">
-              {recomputing ? '再計算中…' : '🔄 再計算'}
-            </button>
+            <span className="text-xs text-amber-800">履歴照合完了まで旧集計の再計算は保留</span>
             <Link href="/shopify-bi/cohort" className="px-3 py-1.5 text-sm rounded-md bg-indigo-600 text-white hover:bg-indigo-700">コホート分析 →</Link>
           </div>
         </div>
@@ -517,10 +502,12 @@ export default function ShopifyBiTopPage() {
                 {stats.d1_aggregate_comparison && !stats.d1_aggregate_comparison.matched && (
                   <p className="mt-1 text-xs">台帳との差（台帳 − Shopify）：{stats.d1_aggregate_comparison.orders}件、{yen(stats.d1_aggregate_comparison.revenue)}。</p>
                 )}
-                <p className="mt-1 text-xs">注文合計は会計上の純売上とは異なります。{isOrderSyncStale ? '台帳の件数・金額が照合できないため、旧F2・コホート・購入者内訳等は非表示です。' : '件数・金額は一致していますが、個票の照合は未完了です。以下の旧F2・コホート・購入者内訳等は定義検証前の参考値です。現在のLINE連携は購入時点の連携や因果効果を証明しません。'}</p>
+                <p className="mt-1 text-xs">注文合計は会計上の純売上とは異なります。{isOrderSyncStale ? '台帳の件数・金額が照合できないため、旧F2・コホート・購入者内訳等は非表示です。' : '期間内の件数・金額の一致は全履歴の完全性を証明しません。過去注文の欠損・状態差が確認されているため、旧集計は検証用途に限定します。現在のLINE連携は購入時点の連携や因果効果を証明しません。'}</p>
               </div>
             )}
 
+            {!isOrderSyncStale && <label className="flex items-center gap-2 text-sm rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-900"><input type="checkbox" checked={showLegacy} onChange={e=>setShowLegacy(e.target.checked)}/> 旧集計・シミュレーションを検証用に表示（経営判断不可）</label>}
+            {showLegacy && !isOrderSyncStale && <>
             {!isOrderSyncStale && lineOverview && (
               <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
                 <div className="px-4 sm:px-5 py-3 border-b border-gray-200 bg-gray-50">
@@ -1115,6 +1102,7 @@ export default function ShopifyBiTopPage() {
               </div>
             )}
 
+            </>}
             <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <NavCard href="/shopify-bi/timeseries" emoji="📅" title="時系列分析" desc="日次・週次・月次 売上推移と前期比較" />
               <NavCard href="/shopify-bi/cohort" emoji="📈" title="コホート分析" desc="月別 × LINE連携 のリピート率比較" />
@@ -1171,4 +1159,5 @@ function FunnelStat({ label, value, unit, sub, tone }: { label: string; value: s
     </div>
   )
 }
+
 

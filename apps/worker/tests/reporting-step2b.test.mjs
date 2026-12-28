@@ -128,3 +128,24 @@ test('current adjusted total is separate; missing price cannot become zero',()=>
   assert.equal(a.grossSales,2500);assert.equal(a.currentOrderTotal,1900);assert.equal(a.netSales,null);
   assert.equal(summarizeOrders([live(1),live(2,{current_total_price:500})]).currentOrderTotal,null);
 });
+
+test('excluded orders are still part of the observed ID coverage audit',()=>{
+  const a=reconcileOrders([ledger(1),ledger(2,{financial_status:'refunded'})],[live(1),live(3,{financial_status:'refunded'})]);
+  assert.equal(a.onlyD1Eligible,0);assert.equal(a.onlyShopifyEligible,0);
+  assert.equal(a.onlyD1Observed,1);assert.equal(a.onlyShopifyObserved,1);
+  assert.equal(a.recordMatched,false);
+});
+test('historical test metadata is never silently treated as verified',()=>{
+  const a=reconcileOrders([ledger(1,{known_test:-1})],[live(1)]);
+  assert.equal(a.unverifiedTestStatus,1);assert.equal(a.recordMatched,false);
+  const db=dbFixture();insert(db,1,'111','2026-12-22T00:00:00Z');
+  db.prepare('UPDATE shopify_orders SET raw_payload=NULL').run();
+  const q=ledgerReconciliationQuery('2026-12-22','2026-12-23',JP);
+  assert.equal(db.prepare(q.sql).all(...q.binds)[0].known_test,-1);db.close();
+});
+test('same day is not necessarily the same instant and excluded state differences are audited',()=>{
+  const a=reconcileOrders([ledger(1,{financial_status:'refunded',cancelled_at:'2026-12-23T00:00:00Z'})],[live(1,{financial_status:'voided',processed_at:'2026-12-22T03:00:00Z'})]);
+  assert.equal(a.processedDayMismatch,0);assert.equal(a.processedInstantMismatch,1);
+  assert.equal(a.financialStatusMismatch,1);assert.equal(a.cancellationStatusMismatch,1);
+  assert.equal(a.recordMatched,false);
+});

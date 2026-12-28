@@ -101,3 +101,51 @@ repair, consent sync, notification or point replay until separate approval.
   deductions) and current_total_price (current value after adjustments) are
   separate. If any current total is absent or invalid, the latter is unknown;
   D1 does not invent a current amount. Neither is net sales or cash receipts.
+
+## STEP2-C: production read-only audit and historical recovery gate
+
+A range of monthly per-order ID audits identified missing observed orders and
+a small number of ledger-only orders, including a missing excluded/refunded
+order. Current eligible-order reconciliation alone is therefore not enough
+to assert ledger completeness. The audit reports missing IDs in both
+directions for ALL observed orders, even if excluded from business sales,
+along with cancellation, status, exact processed timestamp and unknown test
+metadata. A missing test marker is no longer assumed to be verified false.
+Counts are aggregated; IDs and customer data are not returned to the UI.
+
+The production customer master has incomplete first-order dates, and partial
+historical coverage prevents the observed-first-order cohort from being
+interpreted as actual first-ever purchase. Show provisional F2 and legacy
+simulations only on explicit analytical opt-in; keep the legacy UI recompute
+action unavailable until a reviewed recovery and complete reconciliation.
+No changes to the recompute API, schedule, marketing authorization or
+historical customer/order records are made in this reporting PR.
+
+### Separate recovery procedure (not executed by this PR)
+1. Establish complete source access and inspect each closed month including
+   past history; use exact IDs, shop/currency and half-open JST ranges. A
+   ShopifyQL aggregate match is never proof of completeness.
+2. Prepare restricted dry-run insert/update/hold lists based on current
+   source records and explain ledger-only rows; distinguish missing rows
+   from differing statuses/amounts. Do not delete ledger-only orders
+   automatically; verify whether deleted, edited, or wrong-shop records.
+3. Verify required order/items schema and identity constraints on an isolated
+   synthetic database. Historical reporting recovery must not call paid
+   webhook handlers, recompute customer journeys, award/reverse points,
+   send messages, grant consent, update customer linkage, or process
+   marketing automation. Idempotent, target-only patches, checkpoints and
+   a scoped recovery plan require separate approval.
+4. Obtain maintenance and data repair approval; reconcile the dry-run with
+   the current source just before any write. Verify exact post-repair IDs,
+   amounts, dates, statuses, test flags, and every unchanged safety counter.
+   Audit past periods before interpreting F2, LTV, or attribution as fact.
+5. Consent synchronization remains separate. A current empty consent ledger
+   and legacy flags do not establish a permitted audience. Inspect actual
+   Worker credential paths and logs before considering any bounded sync.
+
+Source-code review found the older cursor backfill can advance beyond failed
+records (and advances the created-at cursor by a second), while the paid
+webhook persists reporting data via a background task whose failure is logged
+rather than retried as an independent reporting operation. These are
+plausible structural gaps, not proof of the delivery history of any specific
+missing order. Do not call or reset the old backfill as the recovery plan.

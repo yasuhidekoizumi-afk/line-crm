@@ -34,7 +34,7 @@ interface Summary {
   productSubtotal: number | null
   metricDefinition?: string
   sourceStatus?: string
-  reconciliation?: { d1OrderCount: number; d1OrderTotal: number; orderCountDifference: number; orderTotalDifference: number; aggregateMatched: boolean; recordAudit?: { status: 'complete' | 'incomplete'; recordMatched?: boolean; staleCancellationOrRefund?: number; staleTest?: number; onlyD1Eligible?: number; onlyShopifyEligible?: number; amountMismatch?: number; customerIdMismatch?: number } } | null
+  reconciliation?: { d1OrderCount: number; d1OrderTotal: number; orderCountDifference: number; orderTotalDifference: number; aggregateMatched: boolean; recordAudit?: { status: 'complete' | 'incomplete'; recordMatched?: boolean; staleCancellationOrRefund?: number; staleTest?: number; onlyD1Eligible?: number; onlyShopifyEligible?: number; onlyD1Observed?: number; onlyShopifyObserved?: number; financialStatusMismatch?: number; cancellationStatusMismatch?: number; processedInstantMismatch?: number; unverifiedTestStatus?: number; testStatusMismatch?: number; amountMismatch?: number; customerIdMismatch?: number } } | null
   salesSource?: 'shopify_live' | 'd1'
 }
 
@@ -512,8 +512,8 @@ export default function CrmWeeklyPage() {
                 {summary.reconciliation?.recordAudit && (
                   <div className={`mt-3 rounded-md border p-3 text-sm ${summary.reconciliation.recordAudit.status === 'complete' && summary.reconciliation.recordAudit.recordMatched ? 'bg-green-50 border-green-200 text-green-900' : 'bg-amber-50 border-amber-300 text-amber-900'}`}>
                     {summary.reconciliation.recordAudit.status !== 'complete' ? '個票照合は未完了。集計値のみを確認しています。'
-                      : summary.reconciliation.recordAudit.recordMatched ? '対象注文の個票照合：一致（この注文集計定義の範囲）。'
-                      : <><b>対象注文の個票照合：差異あり</b><div>取消・全額返金の未反映 {summary.reconciliation.recordAudit.staleCancellationOrRefund ?? 0}件 ／ テスト注文 {summary.reconciliation.recordAudit.staleTest ?? 0}件 ／ 台帳のみ {summary.reconciliation.recordAudit.onlyD1Eligible ?? 0}件 ／ Shopifyのみ {summary.reconciliation.recordAudit.onlyShopifyEligible ?? 0}件 ／ 金額差 {summary.reconciliation.recordAudit.amountMismatch ?? 0}件 ／ 顧客ID差 {summary.reconciliation.recordAudit.customerIdMismatch ?? 0}件</div><div>件数は重複する場合があります。自動修正は行いません。</div></>}
+                      : summary.reconciliation.recordAudit.recordMatched ? '観測した注文の個票照合：一致（この期間・定義の範囲）。'
+                      : <><b>個票照合：差異または未確認あり</b><div>取消・全額返金の未反映 {summary.reconciliation.recordAudit.staleCancellationOrRefund ?? 0}件 ／ テスト注文 {summary.reconciliation.recordAudit.staleTest ?? 0}件 ／ 台帳のみ（全注文） {summary.reconciliation.recordAudit.onlyD1Observed ?? '未確認'}件 ／ Shopifyのみ（全注文） {summary.reconciliation.recordAudit.onlyShopifyObserved ?? '未確認'}件 ／ 金額差 {summary.reconciliation.recordAudit.amountMismatch ?? 0}件 ／ 顧客ID差 {summary.reconciliation.recordAudit.customerIdMismatch ?? 0}件</div><div>支払・返金状態差 {summary.reconciliation.recordAudit.financialStatusMismatch ?? '未確認'}件 ／ 取消状態差 {summary.reconciliation.recordAudit.cancellationStatusMismatch ?? '未確認'}件 ／ 注文時刻差 {summary.reconciliation.recordAudit.processedInstantMismatch ?? '未確認'}件 ／ テスト情報不明 {summary.reconciliation.recordAudit.unverifiedTestStatus ?? '未確認'}件</div><div>件数は重複する場合があります。自動修正は行いません。</div></>}
                   </div>
                 )}
                 {summary.reconciliation && !summary.reconciliation.aggregateMatched && (

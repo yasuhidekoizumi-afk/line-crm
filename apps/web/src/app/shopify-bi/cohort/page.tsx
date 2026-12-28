@@ -34,10 +34,11 @@ export default function CohortPage() {
   const [to,setTo]=useState(jstMonth)
   const [data,setData]=useState<Data|null>(null)
   const [loading,setLoading]=useState(true)
+  const [showProvisional,setShowProvisional]=useState(false)
   const [error,setError]=useState<string|null>(null)
   useEffect(()=>{
     let cancelled=false
-    setData(null);setError(null);setLoading(true)
+    setData(null);setError(null);setLoading(true);setShowProvisional(false)
     if(!from||!to||from>to){setLoading(false);setError('有効な期間を指定してください。');return}
     void (async()=>{
       try {
@@ -55,7 +56,7 @@ export default function CohortPage() {
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
       <div><Link href="/shopify-bi" className="text-sm text-indigo-600 hover:underline">← 売上分析 TOP</Link><h1 className="text-xl sm:text-2xl font-bold text-ink mt-2">コホート分析</h1></div>
       <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-        注文台帳の暫定集計です。初回は台帳で観測できた最初の対象注文を指します。過去全件の照合や欠損確認は未完了です。
+        注文台帳には過去注文の欠損・状態差が確認されています。初回は台帳で観測できた最初の対象注文であり、実際の初回購入とは限りません。全履歴の修復と再照合が終わるまで、F2・購入額は経営判断用の確定KPIではありません。
         現在のLINE連携は購入当時の連携・施策の因果効果を示しません。未確認・紐付け矛盾がある顧客を非連携確定とは扱いません。
       </div>
       <div className="flex flex-wrap gap-3 items-end">
@@ -65,6 +66,8 @@ export default function CohortPage() {
       </div>
       {error&&<div className="rounded-md bg-red-50 border border-red-200 p-3 text-sm text-red-700">{error}</div>}
       {loading?<div className="text-gray-500 py-8">読み込み中…</div>:data&&<>
+        <label className="flex items-center gap-2 text-sm text-amber-900 rounded-md border border-amber-300 bg-amber-50 p-3"><input type="checkbox" checked={showProvisional} onChange={e=>setShowProvisional(e.target.checked)}/> 検証用の暫定集計を表示（経営判断には使用しない）</label>
+        {!showProvisional?<p className="text-sm text-gray-600">履歴の完全性が未確認のため、KPIは非表示です。</p>:<>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="bg-white border rounded-lg p-4"><p className="text-xs text-gray-500">台帳上の初回顧客</p><p className="text-2xl font-bold mt-1">{num(sums.customers)}人</p></div>
           <div className="bg-white border rounded-lg p-4"><p className="text-xs text-gray-500">30日以内F2（観測満了者のみ）</p><p className="text-2xl font-bold mt-1">{rate(sums.f30,sums.m30)}</p><p className="text-xs text-gray-500">{num(sums.f30)} / {num(sums.m30)}人</p></div>
@@ -80,6 +83,7 @@ export default function CohortPage() {
           </tr>)}</tbody>
         </table>{rows.length===0&&<p className="p-4 text-gray-500">対象データなし</p>}</div>
         <p className="text-xs text-gray-500">F2は初回注文から30日・90日以内の2回目購入です。購入額は観測終了までの対象注文合計で、会計上の利益・純売上・将来LTVとは異なります。Shopify顧客IDのない注文は顧客単位の集計対象外です。</p>
+        </>}
       </>}
     </div>
   </div>
