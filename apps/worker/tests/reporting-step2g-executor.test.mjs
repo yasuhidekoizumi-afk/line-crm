@@ -14,8 +14,8 @@ function source(n,patch={}){
 }
 const target=(n,kind='insert')=>({id:String(n),kind});
 const schema=`
-CREATE TABLE shopify_orders(shopify_order_id TEXT PRIMARY KEY,shopify_order_number TEXT,shop_domain TEXT NOT NULL,customer_id TEXT,friend_id TEXT,shopify_customer_id TEXT,email TEXT,phone TEXT,total_price REAL NOT NULL,subtotal_price REAL,total_tax REAL,total_discounts REAL,total_shipping REAL,currency TEXT NOT NULL,financial_status TEXT,fulfillment_status TEXT,cancelled_at TEXT,source_name TEXT,landing_site TEXT,referring_site TEXT,tags TEXT,customer_orders_count INTEGER,processed_at TEXT NOT NULL,created_at_shopify TEXT NOT NULL,updated_at_shopify TEXT,ingested_via TEXT NOT NULL,customer_name TEXT,raw_payload TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE shopify_order_items(shopify_line_item_id TEXT PRIMARY KEY,shopify_order_id TEXT NOT NULL,shopify_product_id TEXT,shopify_variant_id TEXT,sku TEXT,title TEXT,variant_title TEXT,product_type TEXT,vendor TEXT,quantity INTEGER NOT NULL,price REAL NOT NULL,total_discount REAL,taxable INTEGER,requires_shipping INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(shopify_order_id) REFERENCES shopify_orders(shopify_order_id) ON DELETE CASCADE);
+CREATE TABLE shopify_orders(shopify_order_id TEXT PRIMARY KEY,shopify_order_number TEXT,shop_domain TEXT NOT NULL,customer_id TEXT,friend_id TEXT,shopify_customer_id TEXT,email TEXT,phone TEXT,total_price REAL NOT NULL,subtotal_price REAL,total_tax REAL,total_discounts REAL,total_shipping REAL,currency TEXT NOT NULL,financial_status TEXT,fulfillment_status TEXT,cancelled_at TEXT,source_name TEXT,landing_site TEXT,referring_site TEXT,tags TEXT,customer_orders_count INTEGER,processed_at TEXT NOT NULL,created_at_shopify TEXT NOT NULL,updated_at_shopify TEXT,ingested_via TEXT NOT NULL,customer_name TEXT,raw_payload TEXT,ingested_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f','now','+9 hours')));
+CREATE TABLE shopify_order_items(shopify_line_item_id TEXT PRIMARY KEY,shopify_order_id TEXT NOT NULL,shopify_product_id TEXT,shopify_variant_id TEXT,sku TEXT,title TEXT,variant_title TEXT,product_type TEXT,vendor TEXT,quantity INTEGER NOT NULL,price REAL NOT NULL,total_discount REAL,taxable INTEGER DEFAULT 1,requires_shipping INTEGER DEFAULT 1,FOREIGN KEY(shopify_order_id) REFERENCES shopify_orders(shopify_order_id) ON DELETE CASCADE);
 CREATE TABLE unrelated(id TEXT PRIMARY KEY,points INTEGER,consent TEXT,delivery TEXT);
 INSERT INTO unrelated VALUES('fixture-user',17,'unknown','not_sent');
 `;
@@ -210,4 +210,22 @@ test(`${engine}: sizable synthetic data retains exact totals and restart evidenc
  assert.ok(!JSON.stringify(op.evidence).includes('fixture@example.invalid'));
  const damaged=structuredClone(op.evidence);damaged.batches[0].entries[0].after='0'.repeat(64);
  assert.equal((await reauditD1Evidence({db:watched.db,evidence:damaged,verifiedBindingTag:op.review.bindingTag})).status,'reaudit_unavailable');
+}));
+
+test(`${engine}: catalog metadata drift is reported but preserved; changed variant ID is held`,()=>withLab(async db=>{
+ await seed(db,900);await seed(db,901);
+ await run(db,"UPDATE shopify_order_items SET product_type=NULL,variant_title='Legacy fixture' WHERE shopify_order_id=?",'900');
+ await run(db,"UPDATE shopify_order_items SET shopify_variant_id='2' WHERE shopify_order_id=?",'901');
+ const watched=instrument(db);
+ await assert.rejects(()=>prepare(watched.db,[target(901,'status')],async()=>fetched([source(901,{displayFinancialStatus:'REFUNDED'})])),/preflight_failed_reaudit/);
+ const op=await prepare(watched.db,[target(900,'status'),target(901,'hold')],async()=>fetched([source(900,{displayFinancialStatus:'REFUNDED'})]));
+ assert.equal(op.review.summary.statusCatalogMetadataDrift,1);
+ const r=await op.execute(approval(op.review));assert.equal(r.status,'verified_complete');
+ const item=(await rows(db,'SELECT product_type,variant_title FROM shopify_order_items WHERE shopify_order_id=?','900'))[0];
+ assert.equal(item.product_type,null);assert.equal(item.variant_title,'Legacy fixture');assert.equal((await order(db,901)).financial_status,'paid');
+}));
+test(`${engine}: changed table definition inside the submission race invalidates the transaction`,()=>withLab(async db=>{
+ const watched=instrument(db,{batch:async send=>{await run(db,'ALTER TABLE shopify_orders ADD COLUMN fixture_new TEXT');return send();}});
+ const op=await prepare(watched.db,[target(1)],async()=>fetched([source(1)]));
+ assert.equal((await op.execute(approval(op.review))).status,'unknown_reaudit');assert.equal(await count(db),0);
 }));

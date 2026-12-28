@@ -73,8 +73,11 @@ identifier, source rows, credentials or operating counts are in this repo.
   order IDs, source shop and complete item pages, and rejects test orders,
   unexpected holds, duplicate/changed targets, incompatible item rows,
   unexpected triggers and absence of session support. Only explicitly listed
-  manual holds remain untouched. A status-only patch is rejected if its item
-  snapshot differs; no implicit product or customer repair is attempted.
+  manual holds remain untouched. A status-only patch is rejected if its transactional item snapshot differs;
+  current catalog product type and variant title may differ from historical
+  metadata, are counted separately, and are never overwritten. A different
+  product/variant identifier is never accepted as catalog-only drift. No
+  implicit product or customer repair is attempted.
 - Approval is tied to the SHA-256 content digest of source normalization,
   target scope, current D1 snapshot and generated bounded statements. The
   trusted operator must verify the actual binding and code release, fresh
@@ -83,7 +86,8 @@ identifier, source rows, credentials or operating counts are in this repo.
   the approval expires. This is content binding, not authentication.
 - The stronger exact executor adds in-transaction predicates for inserted
   order/item fields, full original and final status rows and retained items.
-  It checks that no unexpected order/item trigger is installed. The statement
+  It checks that no unexpected order/item trigger is installed and the two
+  table definitions still match the approved snapshot inside each batch. The statement
   and order budgets remain bounded, with status and insert batches separated.
   Exact checking adds statements relative to the earlier compiler's estimate.
 - Each batch is preceded by a durable intent record and checked with a

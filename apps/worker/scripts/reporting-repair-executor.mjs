@@ -27,9 +27,12 @@ const chunk=a=>Array.from({length:Math.ceil(a.length/CHUNK)},(_,i)=>a.slice(i*CH
 const orderKey='shopify_order_id',itemKey='shopify_line_item_id';
 const protectedNull={customer_id:null,friend_id:null,email:null,phone:null,customer_name:null};
 const triggers="SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name IN ('shopify_orders','shopify_order_items')";
+const tableSchemaQuery="SELECT name,sql FROM sqlite_schema WHERE type='table' AND name IN ('shopify_orders','shopify_order_items') ORDER BY name";
+const catalogMetadata=new Set(['product_type','variant_title']);
 const guardFail="json('reporting_repair_guard_failed')";
 const guard=(predicate,binds=[])=>({kind:'guard',sql:`SELECT CASE WHEN (${predicate}) THEN 1 ELSE ${guardFail} END AS guard_ok`,binds});
 const noTriggers=()=>guard(`NOT EXISTS(${triggers})`);
+const schemaGuard=rows=>guard(rows.map(()=>"(EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=? AND sql IS ?))").join(' AND '),rows.flatMap(r=>[r.name,r.sql]));
 const insertExpected=a=>({...a.order,...protectedNull});
 function rowGuard(table,row){
   check(['shopify_orders','shopify_order_items'].includes(table),'invalid_table');
@@ -104,13 +107,22 @@ function makeSpecs(plan,baseline,canonical){
       return {id:key,kind:a.kind,before:{order:null,items:[],exact:true},after:{order:insertExpected(a),items:a.items,exact:false}};
     }
     check(old&&items.length>0,'status_items_missing');
-    // A status-only patch is never used to disguise missing/changed line items.
+    // Product type and current variant title come from the mutable catalog,
+    // unlike historical transaction IDs, quantities, prices and discounts.
+    // A status-only patch preserves ALL existing item columns exactly. It
+    // reports catalog drift without substituting current catalog metadata.
     const sourceItems=canonical.get(key)?.items;
-    check(sourceItems&&sourceItems.length===items.length&&sourceItems.every(i=>matches(items.find(r=>r[itemKey]===i[itemKey]),i)),'status_items_differ');
-    return {id:key,kind:a.kind,before:{order:old,items,exact:true},after:{order:statusExpected(a,old),items,exact:true}};
+    check(sourceItems&&sourceItems.length===items.length,'status_items_differ');
+    let metadataDrift=false;
+    for(const i of sourceItems){
+      const r=items.find(x=>x[itemKey]===i[itemKey]);
+      check(r&&keys(i).filter(k=>!catalogMetadata.has(k)).every(k=>Object.hasOwn(r,k)&&r[k]===i[k]),'status_items_differ');
+      if([...catalogMetadata].some(k=>r[k]!==i[k]))metadataDrift=true;
+    }
+    return {id:key,kind:a.kind,metadataDrift,before:{order:old,items,exact:true},after:{order:statusExpected(a,old),items,exact:true}};
   });
 }
-function compileExactBatches(plan,spec){
+function compileExactBatches(plan,spec,tableSchema){
   const batches=[];
   let current=null;
   for(let i=0;i<plan.actions.length;i++){
@@ -120,13 +132,14 @@ function compileExactBatches(plan,spec){
     const after=[rowGuard('shopify_orders',s.after.order),countGuard(s.id,s.after.items.length),...s.after.items.map(r=>rowGuard('shopify_order_items',r))];
     const statements=[...before,...base.statements,...after];
     validateStatements(statements);
-    check(statements.length+1<=BATCH_LIMIT,'exact_order_exceeds_budget');
+    check(statements.length+2<=BATCH_LIMIT,'exact_order_exceeds_budget');
     // Status changes are separate from missing-order inserts.
     if(!current||current.kind!==a.kind||current.orderIds.length>=ORDER_LIMIT||current.statements.length+statements.length>BATCH_LIMIT){
-      current={kind:a.kind,orderIds:[],statements:[noTriggers()],spec:[]};batches.push(current);
+      current={kind:a.kind,orderIds:[],statements:[noTriggers(),schemaGuard(tableSchema)],spec:[]};batches.push(current);
     }
     current.orderIds.push(s.id);current.statements.push(...statements);current.spec.push(s);
   }
+  for(const b of batches)validateStatements(b.statements);
   return batches;
 }
 function aggregate(spec,which){
@@ -160,6 +173,8 @@ async function inspect(db,scope,readSource){
   check(itemIds.length<=MAX_ITEMS,'source_items_exceed_budget');
   const session=primary(db);
   check((await all(session,triggers)).length===0,'unexpected_reporting_trigger');
+  const tableSchema=await all(session,tableSchemaQuery);
+  check(tableSchema.length===2&&tableSchema.map(r=>r.name).join(',')==='shopify_order_items,shopify_orders'&&tableSchema.every(r=>typeof r.sql==='string'&&r.sql.length>0),'unexpected_reporting_schema');
   const baseline=await readTargetState(session,scope.targets.map(t=>t.id));
   const collisions=await fetchBy(session,'shopify_order_items',itemKey,itemIds,MAX_ITEMS);
   const plan=buildRepairPlan({expectedShop:scope.expectedShop,sourceShop:fetched.sourceShop,sourceComplete:fetched.sourceComplete,targets:scope.targets,source,ledger:baseline.orders,existingItemIds:collisions.map(i=>i[itemKey])});
@@ -167,7 +182,7 @@ async function inspect(db,scope,readSource){
   check(plan.holds.every(h=>h.reason==='manual_review')&&plan.summary.unchanged===0&&plan.actions.length===writeTargets.length,'unexpected_hold_or_already_changed');
   check(plan.actions.length>0,'nothing_to_execute');
   const spec=makeSpecs(plan,baseline,canonical);
-  const batches=compileExactBatches(plan,spec);
+  const batches=compileExactBatches(plan,spec,tableSchema);
   const holdIds=scope.targets.filter(t=>t.kind==='hold').map(t=>t.id);
   const holds={orders:baseline.orders.filter(r=>holdIds.includes(r[orderKey])),items:baseline.items.filter(r=>holdIds.includes(r[orderKey]))};
   const before=aggregate(spec,'before'),after=aggregate(spec,'after');
@@ -254,7 +269,7 @@ export async function prepareD1Repair({db,scope:input,readSource,journal,monitor
   let retained=false;
   try{retained=await persistEvidence(structuredClone(evidence))===true;}catch{}
   check(retained,'private_evidence_not_retained');
-  const review=Object.freeze({runId:scope.runId,reviewDigest:p.approvalDigest,bindingTag:scope.bindingTag,releaseSha:scope.releaseSha,approvalExpiresAt:Date.now()+MAX_APPROVAL_MS,summary:Object.freeze({...p.plan.summary,batches:p.batches.length,maxStatements:Math.max(...p.batches.map(b=>b.statements.length)),maxOrders:Math.max(...p.batches.map(b=>b.orderIds.length))}),before:structuredClone(p.before),expectedAfter:structuredClone(p.after)});
+  const review=Object.freeze({runId:scope.runId,reviewDigest:p.approvalDigest,bindingTag:scope.bindingTag,releaseSha:scope.releaseSha,approvalExpiresAt:Date.now()+MAX_APPROVAL_MS,summary:Object.freeze({...p.plan.summary,statusCatalogMetadataDrift:p.spec.filter(s=>s.metadataDrift).length,batches:p.batches.length,maxStatements:Math.max(...p.batches.map(b=>b.statements.length)),maxOrders:Math.max(...p.batches.map(b=>b.orderIds.length))}),before:structuredClone(p.before),expectedAfter:structuredClone(p.after)});
   let used=false;
   const report=(state,verified,submitted,extra)=>safeResult(state,verified,submitted,p.batches.length,extra);
   // Journal carries only aggregate counts and an opaque manifest digest. No
