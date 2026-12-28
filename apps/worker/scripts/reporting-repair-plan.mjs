@@ -109,11 +109,17 @@ export function buildRepairPlan({expectedShop,sourceShop,sourceComplete,targets,
 const ORDER_COLUMNS=['shopify_order_id','shopify_order_number','shop_domain','shopify_customer_id','total_price','subtotal_price','total_tax','total_discounts','total_shipping','currency','financial_status','fulfillment_status','cancelled_at','processed_at','created_at_shopify','updated_at_shopify','ingested_via','raw_payload'];
 const ITEM_COLUMNS=['shopify_line_item_id','shopify_order_id','shopify_product_id','shopify_variant_id','sku','title','variant_title','product_type','vendor','quantity','price','total_discount','taxable','requires_shipping'];
 function insertSql(table,cols,row){return {sql:`INSERT INTO ${table} (${cols.join(',')}) VALUES (${cols.map(()=>'?').join(',')})`,binds:cols.map(c=>row[c])};}
+// Shared compare-and-swap predicate for preflight and postflight in one
+// D1 transaction. No full legacy payload is copied into the plan.
+const knownTestSql="CASE WHEN json_valid(raw_payload) THEN CASE json_type(raw_payload,'$.test') WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE -1 END ELSE -1 END";
+export function statusCondition(snapshot){
+  return {sql:`${compareKeys.map(c=>`${c} IS ?`).join(' AND ')} AND (raw_payload IS NULL)=? AND (${knownTestSql})=?`,binds:[...compareKeys.map(c=>snapshot[c]),snapshot.raw_payload_is_null,snapshot.known_test]};
+}
 export function statementsFor(action){
   if(action.kind==='insert')return [insertSql('shopify_orders',ORDER_COLUMNS,action.order),...action.items.map(i=>insertSql('shopify_order_items',ITEM_COLUMNS,i))];
   require(action.kind==='status','invalid_action');
-  const knownTestSql="CASE WHEN json_valid(raw_payload) THEN CASE json_type(raw_payload,'$.test') WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE -1 END ELSE -1 END";
-  return [{sql:`UPDATE shopify_orders SET financial_status=?,cancelled_at=?,raw_payload=COALESCE(raw_payload,?) WHERE ${compareKeys.map(c=>`${c} IS ?`).join(' AND ')} AND (raw_payload IS NULL)=? AND (${knownTestSql})=?`,binds:[action.patch.financial_status,action.patch.cancelled_at,action.patch.test_marker,...compareKeys.map(c=>action.before[c]),action.before.raw_payload_is_null,action.before.known_test]}];
+  const condition=statusCondition(action.before);
+  return [{sql:`UPDATE shopify_orders SET financial_status=?,cancelled_at=?,raw_payload=COALESCE(raw_payload,?) WHERE ${condition.sql}`,binds:[action.patch.financial_status,action.patch.cancelled_at,action.patch.test_marker,...condition.binds]}];
 }
 
 /** Read-only recurrence detection: a closed interval must have both complete
