@@ -33,9 +33,11 @@ interface Summary {
   productSubtotal: number | null
   metricDefinition?: string
   sourceStatus?: string
-  reconciliation?: { d1OrderCount: number; d1OrderTotal: number; orderCountDifference: number; orderTotalDifference: number; aggregateMatched: boolean } | null
+  reconciliation?: { d1OrderCount: number; d1OrderTotal: number; orderCountDifference: number; orderTotalDifference: number; aggregateMatched: boolean; recordAudit?: { status: 'complete' | 'incomplete'; recordMatched?: boolean; staleCancellationOrRefund?: number; staleTest?: number; onlyD1Eligible?: number; onlyShopifyEligible?: number; amountMismatch?: number; customerIdMismatch?: number } } | null
   salesSource?: 'shopify_live' | 'd1'
 }
+
+type OfficialSales = {status:'complete'; orderCount:number; totalSales:number; netSales:number; averageOrderValue:number} | {status:'unavailable'; reason:string}
 
 interface DailyRow {
   date: string
@@ -149,6 +151,7 @@ export default function CrmWeeklyPage() {
   const [appliedEnd, setAppliedEnd] = useState<string>(end)
 
   // データ
+  const [officialSales, setOfficialSales]=useState<OfficialSales|null>(null)
   const [summary, setSummary] = useState<Summary | null>(null)
   const [daily, setDaily] = useState<DailyRow[]>([])
   const [trend, setTrend] = useState<TrendRow[]>([])
@@ -194,14 +197,14 @@ export default function CrmWeeklyPage() {
   const fetchAll = useCallback(async (s: string, e: string) => {
     const request = ++requestRef.current
     setLoading(true)
-    setSummary(null); setDaily([]); setTrend([]); setBroadcasts([]); setEmailCampaigns([]); setManualBroadcasts([])
+    setOfficialSales(null); setSummary(null); setDaily([]); setTrend([]); setBroadcasts([]); setEmailCampaigns([]); setManualBroadcasts([])
     setError(null)
     setEmailError(null)
     try {
       const qs = `start=${s}&end=${e}`
 
       // 並列取得 (Promise.allSettled で 1つ失敗しても他を表示)
-      const [snapshotRes, trendRes, brRes, emailRes, manualRes] = await Promise.allSettled([
+      const [snapshotRes, trendRes, brRes, emailRes, manualRes, officialRes] = await Promise.allSettled([
         fetchApi<{ data: { summary: Summary; rows: DailyRow[] } }>(`/api/crm-weekly/snapshot?${qs}`),
         fetchApi<{ data: { weeks: TrendRow[] } }>(
           `/api/crm-weekly/trend?weeks=4&endWeekStart=${s}`
@@ -213,9 +216,11 @@ export default function CrmWeeklyPage() {
         fetchApi<{ data: { manualBroadcasts: ManualBroadcast[] } }>(
           `/api/crm-weekly/manual-broadcasts?${qs}`
         ),
+        fetchApi<{data:OfficialSales}>(`/api/crm-weekly/official-sales?${qs}`),
       ])
 
       if (request !== requestRef.current) return
+      setOfficialSales(officialRes.status === 'fulfilled' ? officialRes.value.data : {status:'unavailable',reason:'unavailable'})
       if (snapshotRes.status === 'fulfilled') {
         setSummary(snapshotRes.value.data.summary)
         setDaily(snapshotRes.value.data.rows)
@@ -463,10 +468,20 @@ export default function CrmWeeklyPage() {
           <div className="text-center text-gray-500 py-12">読み込み中...</div>
         ) : (
           <>
+            <section className="mb-8">
+              <h2 className="text-lg font-bold text-gray-900 mb-3">Shopify公式売上レポート</h2>
+              {officialSales?.status==='complete' ? <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <Card label="総売上" value={yen(officialSales.totalSales)} />
+                <Card label="純売上" value={yen(officialSales.netSales)} />
+                <Card label="注文件数" value={num(officialSales.orderCount)+'件'} />
+                <Card label="平均注文額" value={yen(officialSales.averageOrderValue)} />
+              </div> : <p className="text-sm text-amber-700">公式売上レポートを確認できません。注文台帳の金額で代替しません。</p>}
+              <p className="mt-2 text-xs text-gray-500">ShopifyQLの期間売上指標です。注文後の取消・返金などの計上日や、税・送料等の扱いが、下の現在有効な注文集計と異なります。</p>
+            </section>
             {/* サマリーカード */}
             {summary && (
               <section className="mb-8">
-                <h2 className="text-lg font-bold text-gray-900 mb-3">週次サマリー</h2>
+                <h2 className="text-lg font-bold text-gray-900 mb-3">現在有効な対象注文（現時点の状況）</h2>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                   <Card label="注文合計（値引後）" value={yen(summary.grossSales)} />
                   <Card label="商品小計（値引後）" value={summary.productSubtotal == null ? '未確認' : yen(summary.productSubtotal)} />
@@ -492,6 +507,13 @@ export default function CrmWeeklyPage() {
                     : '注文台帳データを表示中です。Shopifyへの最新照会に失敗した場合は数値が遅れることがあります。'}
                 </p>
                 <p className="mt-2 text-xs text-gray-500">注文時の金額（JPY）です。取消・全額返金・既知のテスト注文を除外します。後日返金・税・送料等を調整した会計上の純売上やShopify売上レポートとは異なります。値引率は値引額 ÷（注文合計＋値引額）。</p>
+                {summary.reconciliation?.recordAudit && (
+                  <div className={`mt-3 rounded-md border p-3 text-sm ${summary.reconciliation.recordAudit.status === 'complete' && summary.reconciliation.recordAudit.recordMatched ? 'bg-green-50 border-green-200 text-green-900' : 'bg-amber-50 border-amber-300 text-amber-900'}`}>
+                    {summary.reconciliation.recordAudit.status !== 'complete' ? '個票照合は未完了。集計値のみを確認しています。'
+                      : summary.reconciliation.recordAudit.recordMatched ? '対象注文の個票照合：一致（この注文集計定義の範囲）。'
+                      : <><b>対象注文の個票照合：差異あり</b><div>取消・全額返金の未反映 {summary.reconciliation.recordAudit.staleCancellationOrRefund ?? 0}件 ／ テスト注文 {summary.reconciliation.recordAudit.staleTest ?? 0}件 ／ 台帳のみ {summary.reconciliation.recordAudit.onlyD1Eligible ?? 0}件 ／ Shopifyのみ {summary.reconciliation.recordAudit.onlyShopifyEligible ?? 0}件 ／ 金額差 {summary.reconciliation.recordAudit.amountMismatch ?? 0}件 ／ 顧客ID差 {summary.reconciliation.recordAudit.customerIdMismatch ?? 0}件</div><div>件数は重複する場合があります。自動修正は行いません。</div></>}
+                  </div>
+                )}
                 {summary.reconciliation && !summary.reconciliation.aggregateMatched && (
                   <div className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
                     注文台帳との差：{summary.reconciliation.orderCountDifference}件・{yen(summary.reconciliation.orderTotalDifference)}（台帳 − Shopify）。この期間の台帳を確定値として扱わないでください。
@@ -968,4 +990,5 @@ function Td(props: { children: React.ReactNode; right?: boolean; className?: str
     </td>
   )
 }
+
 

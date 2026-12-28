@@ -91,7 +91,7 @@ export function fromD1(row: any) {
     metricDefinition: ORDER_METRIC,
   };
 }
-export type LiveResult = { status: 'complete'; orders: ReportOrder[] } | { status: 'unavailable'|'incomplete'; reason: string };
+export type LiveResult = { status: 'complete'; orders: ReportOrder[]; observedOrders: ReportOrder[] } | { status: 'unavailable'|'incomplete'; reason: string };
 /** A partial page or unsafe next link is not a successful snapshot. */
 export async function fetchOrderSnapshot(options: { domain: string; token: string; from?: string; endExclusive?: string; maxPages?: number }): Promise<LiveResult> {
   const { domain, token, from, endExclusive } = options;
@@ -103,7 +103,7 @@ export async function fetchOrderSnapshot(options: { domain: string; token: strin
   if (from) query.set('processed_at_min',from+'T00:00:00+09:00');
   if (endExclusive) query.set('processed_at_max',endExclusive+'T00:00:00+09:00');
   let next: string | null = origin + path + '?' + query.toString();
-  const seen = new Set<string>(), seenIds = new Set<string>(), orders: ReportOrder[] = [];
+  const seen = new Set<string>(), seenIds = new Set<string>(), orders: ReportOrder[] = [], observedOrders: ReportOrder[] = [];
   try {
     for (let i=0;next && i<(options.maxPages ?? 20);i++) {
       const target = new URL(next);
@@ -118,7 +118,9 @@ export async function fetchOrderSnapshot(options: { domain: string; token: strin
         if(!o || o.id == null || (typeof o.id==='number'&&!Number.isSafeInteger(o.id)) || seenIds.has(String(o.id))) return {status:'incomplete',reason:'invalid_or_duplicate_order'};
         seenIds.add(String(o.id));
         const day = jstDate(o.processed_at);
-        if((from && day<from)||(endExclusive && day>=endExclusive)||!includedOrder(o)) continue;
+        if((from && day<from)||(endExclusive && day>=endExclusive)) continue;
+        observedOrders.push(o);
+        if(!includedOrder(o)) continue;
         if(o.currency !== 'JPY'||money(o.total_price)===null||money(o.total_discounts)===null) return {status:'incomplete',reason:'invalid_currency_or_amount'};
         orders.push(o);
       }
@@ -128,6 +130,7 @@ export async function fetchOrderSnapshot(options: { domain: string; token: strin
       if(entry && !next) return {status:'incomplete',reason:'invalid_cursor'};
     }
     if(next) return {status:'incomplete',reason:'page_limit'};
-    return {status:'complete',orders};
+    return {status:'complete',orders,observedOrders};
   } catch { return {status:'unavailable',reason:'shopify_fetch_failed'}; }
 }
+

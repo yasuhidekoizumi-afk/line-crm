@@ -3,6 +3,7 @@ import type { Env } from '../index.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { getShopifyAdminToken } from '../utils/shopify-token.js';
 import { getEmailAudience, syncEmailContacts } from '../services/email-audience.js';
+import { probeConsentRead } from '../services/consent-sync-diagnostic.js';
 import { getCrossChannelAudience, getEmailHoldoutReport, sendCrossChannelEmail } from '../services/cross-channel-email.js';
 
 const emailAudience = new Hono<Env>();
@@ -23,6 +24,22 @@ emailAudience.get('/api/email/audience', authMiddleware, async (c) => {
     console.error('GET /api/email/audience error:', err);
     return c.json({ success: false, error: 'Internal server error' }, 500);
   }
+});
+
+// Explicit admin-only read diagnostic; no consent writes or delivery actions.
+emailAudience.get('/api/email/consent-diagnostic', authMiddleware, async c=>{
+  const staff=c.get('staff');
+  if(!staff||!['owner','admin'].includes(staff.role))return c.json({success:false,error:'管理者権限が必要です'},403);
+  const domain=c.env.SHOPIFY_SHOP_DOMAIN;
+  if(!domain||domain.toLowerCase()!=='yasuhide-koizumi.myshopify.com')return c.json({success:false,error:'対象ショップを確認できません'},503);
+  const staticToken=c.env.SHOPIFY_ADMIN_TOKEN;
+  const resolved=await getShopifyAdminToken(c.env).catch(()=>null);
+  const cronProbe=await probeConsentRead(domain,staticToken);
+  const resolvedProbe=resolved===staticToken?cronProbe:await probeConsentRead(domain,resolved);
+  return c.json({success:true,data:{cronCredentialPath:'static',cronProbe,resolvedProbe,
+    credentialPathDifference:resolved!==staticToken,
+    // Diagnostic success never means consent is complete/fresh or sends are allowed.
+    meaning:'read_probe_only_not_delivery_permission'}});
 });
 
 // POST /api/email/sync-consent — Shopify から同意状態を取得（1回で全件は終わらない）
@@ -115,3 +132,4 @@ emailAudience.get('/api/email/holdout-report', authMiddleware, async (c) => {
 });
 
 export { emailAudience };
+

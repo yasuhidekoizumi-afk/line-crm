@@ -50,3 +50,49 @@ jobs, or points operations are included.
 Follow-up: order-level reconciliation, consent root cause, cohort eligibility
 and maturity, historical purchase-time identity, explicit campaign source and
 accounting sales definitions. Keep ambiguous cases for restricted manual review.
+
+
+## STEP2-B (draft): separate business reports and individual reconciliation
+
+- ShopifyQL official order count, total sales, net sales and average order value
+  are separate from the current eligible-order snapshot, not recomputed from
+  stored order totals. A cancellation/refund on a later date can legitimately
+  make the two periods/definitions different. ShopifyQL unavailable is **not**
+  zero; never substitute the ledger. Confirm the app token can read the report.
+- An authenticated read-only weekly comparison and owner/admin audit
+  (`GET /api/shopify/orders/reconciliation?from=...&to=...`, max 31 days and
+  5,000 records) compare exact individual IDs internally, including eligible/
+  excluded statuses, money, discount, JST date and customer identity. Only
+  aggregate counters are returned. Equal sums/counts alone cannot pass the
+  individual audit. The bounded scan cannot claim completeness on truncation.
+- The signed cancellation webhook previously only reversed points; the draft
+  now projects verified JP cancellation state into an *existing* order row
+  without touching amounts, points, customers, sends or inserting missing
+  orders. A delayed paid-event upsert does not erase cancellation state.
+  New orders persist only a minimal test flag, never a new full raw payload.
+  Missing rows, standalone refunds, out-of-order delivery before insertion,
+  and historical discrepancies still require reconciliation; do not replay
+  point webhooks or overwrite historical rows to fix a report.
+- The standalone cohort uses the first eligible order observed in the D1
+  history, exact Shopify IDs, and the conservative current LINE identity
+  projection. 30/90-day conversion denominators require the entire
+  observation window to have passed before the JST cutoff. Unknown and
+  contradictory current linkage are not confirmed non-LINE. The observed
+  purchase amount per person is not net revenue, profit, or future LTV.
+  No customer_journey rebuild or merge is performed. Legacy metrics retain
+  warning labels until their separate definitions are verified.
+- Shopify consent field availability is distinct from permission of this
+  specific production Worker token. Cron currently uses the static token;
+  manual sync uses the resolved token helper. The owner/admin read-only
+  `GET /api/email/consent-diagnostic` compares the two credential paths
+  using a one-record field probe and returns status codes only. It does not
+  change the credential, run sync, or authorize sending. Preserve all
+  delivery gates; independently verify the production logs and current
+  sync state before deciding whether to change token selection.
+
+Additional acceptance: verify actual order-by-order differences on a closed
+period, official ShopifyQL scope, event headers and cancellation status,
+standalone refunds/gaps and out-of-order webhook behavior on isolated data,
+and the query-cost budget with representative synthetic history. Confirm
+all integration and UI builds at the draft head; no deployment, historical
+repair, consent sync, notification or point replay until separate approval.

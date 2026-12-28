@@ -5,249 +5,82 @@ import Link from 'next/link'
 import { fetchApi } from '@/lib/api'
 import Header from '@/components/layout/header'
 
-interface CohortRow {
-  cohort_month: string
-  first_order_customers: number
-  repeat_customers: number
-  repeat_rate_pct: number
-  line_linked_customers: number
-  line_link_rate_pct: number
-  line_repeat_customers: number
-  line_repeat_rate_pct: number | null
-  noline_repeat_customers: number
-  noline_repeat_rate_pct: number | null
+type Row = {
+  month: string
+  identity_segment: 'confirmed_current_line' | 'not_confirmed' | 'uncertain'
+  observed_first_customers: number
+  observed_repeat_customers: number
+  matured_30: number
+  f2_30: number
+  matured_90: number
+  f2_90: number
+  observed_order_total: number | null
+  invalid_amounts: number
 }
-
-const num = (n: number) => Math.round(n).toLocaleString('ja-JP')
-
+type Data = {rows: Row[]; cutoffExclusiveJst: string; source: string; historicalCompleteness: string}
+const num=(n:number)=>n.toLocaleString('ja-JP')
+const rate=(n:number,d:number)=>d>0?(100*n/d).toFixed(1)+'%':'—'
+const segmentLabel: Record<Row['identity_segment'],string> = {
+  confirmed_current_line: '現在のLINE連携確認済',
+  not_confirmed: 'LINE連携未確認',
+  uncertain: '紐付け要確認',
+}
+function jstMonth() {
+  const d=new Date(Date.now()+9*3600000)
+  return d.toISOString().slice(0,7)
+}
 export default function CohortPage() {
-  const [cohort, setCohort] = useState<CohortRow[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [from, setFrom] = useState('2025-01')
-  const [to, setTo] = useState('2026-12')
-
-  useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      setLoading(true)
+  const [from,setFrom]=useState(()=>String(Number(jstMonth().slice(0,4))-1)+'-'+jstMonth().slice(5))
+  const [to,setTo]=useState(jstMonth)
+  const [data,setData]=useState<Data|null>(null)
+  const [loading,setLoading]=useState(true)
+  const [error,setError]=useState<string|null>(null)
+  useEffect(()=>{
+    let cancelled=false
+    setData(null);setError(null);setLoading(true)
+    if(!from||!to||from>to){setLoading(false);setError('有効な期間を指定してください。');return}
+    void (async()=>{
       try {
-        const res = await fetchApi<{ success: boolean; data: CohortRow[] }>(
-          `/api/customer-journey/cohort?from=${from}&to=${to}`,
-        )
-        if (cancelled) return
-        if (res.success) setCohort(res.data)
-      } catch (e) {
-        if (!cancelled) setError(`読み込み失敗: ${String(e)}`)
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
+        const res=await fetchApi<{success:boolean;data:Data}>(`/api/customer-journey/mature-cohort?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)
+        if(!cancelled){if(res.success&&res.data) setData(res.data);else setError('確認済みの集計を取得できません。')}
+      }catch{if(!cancelled)setError('集計を取得できません。')}
+      finally{if(!cancelled)setLoading(false)}
     })()
-    return () => {
-      cancelled = true
-    }
-  }, [from, to])
-
-  // メトリクス
-  const totalNew = cohort.reduce((s, c) => s + c.first_order_customers, 0)
-  const totalRepeat = cohort.reduce((s, c) => s + c.repeat_customers, 0)
-  const totalLine = cohort.reduce((s, c) => s + c.line_linked_customers, 0)
-  const overallRepeatRate = totalNew > 0 ? (totalRepeat / totalNew) * 100 : 0
-  const overallLineRate = totalNew > 0 ? (totalLine / totalNew) * 100 : 0
-
-  return (
-    <div>
-      <Header title="コホート分析" />
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-          <div>
-            <Link href="/shopify-bi" className="text-sm text-indigo-600 hover:text-indigo-800">
-              ← 売上分析 TOP
-            </Link>
-            <h1 className="text-xl sm:text-2xl font-bold text-ink mt-1">📈 コホート分析</h1>
-            <p className="text-sm text-gray-500">
-              旧集計の参考値（定義・個票の照合未完了）。現在のLINE連携は購入時点の連携や因果効果を証明しません。経営判断には使用しないでください。
-            </p>
-          </div>
-          <div className="flex gap-2 items-end">
-            <div>
-              <label className="text-xs text-gray-500 block">From</label>
-              <input
-                type="month"
-                value={from}
-                onChange={(e) => setFrom(e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm"
-              />
-            </div>
-            <div>
-              <label className="text-xs text-gray-500 block">To</label>
-              <input
-                type="month"
-                value={to}
-                onChange={(e) => setTo(e.target.value)}
-                className="px-2 py-1 border border-gray-300 rounded text-sm"
-              />
-            </div>
-          </div>
-        </div>
-
-        {error && (
-          <div className="rounded-md bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
-            {error}
-          </div>
-        )}
-
-        {loading ? (
-          <div className="text-center text-gray-400 py-12">読み込み中…</div>
-        ) : (
-          <>
-            {/* サマリ */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="bg-white border border-gray-200 rounded-lg px-4 py-3">
-                <div className="text-xs text-gray-500">期間内 新規顧客</div>
-                <div className="text-xl font-bold mt-1">{num(totalNew)}</div>
-              </div>
-              <div className="bg-white border border-gray-200 rounded-lg px-4 py-3">
-                <div className="text-xs text-gray-500">期間内 リピート顧客</div>
-                <div className="text-xl font-bold mt-1">{num(totalRepeat)}</div>
-              </div>
-              <div className="bg-white border border-gray-200 rounded-lg px-4 py-3">
-                <div className="text-xs text-gray-500">平均リピート率</div>
-                <div className="text-xl font-bold mt-1">{overallRepeatRate.toFixed(1)}%</div>
-              </div>
-              <div className="bg-white border border-gray-200 rounded-lg px-4 py-3">
-                <div className="text-xs text-gray-500">平均LINE連携率</div>
-                <div className="text-xl font-bold mt-1">{overallLineRate.toFixed(1)}%</div>
-              </div>
-            </div>
-
-            {/* テーブル */}
-            <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="bg-gray-50 text-xs text-gray-600">
-                    <tr>
-                      <th className="px-3 py-2 text-left">月</th>
-                      <th className="px-3 py-2 text-right">新規</th>
-                      <th className="px-3 py-2 text-right">リピート率</th>
-                      <th className="px-3 py-2 text-right">LINE連携率</th>
-                      <th className="px-3 py-2 text-right">連携リピート率</th>
-                      <th className="px-3 py-2 text-right">非連携リピート率</th>
-                      <th className="px-3 py-2 hidden md:table-cell">差分</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {cohort.map((c) => {
-                      const isAnomaly =
-                        c.first_order_customers >= 200 && c.line_link_rate_pct < 15
-                      const diff =
-                        c.line_repeat_rate_pct !== null && c.noline_repeat_rate_pct !== null
-                          ? c.line_repeat_rate_pct - c.noline_repeat_rate_pct
-                          : null
-                      return (
-                        <tr key={c.cohort_month} className={isAnomaly ? 'bg-red-50' : ''}>
-                          <td className="px-3 py-2 font-medium text-gray-900">
-                            {c.cohort_month}
-                            {isAnomaly && <span className="ml-1">⚠️</span>}
-                          </td>
-                          <td className="px-3 py-2 text-right text-gray-700 tabular-nums">
-                            {num(c.first_order_customers)}
-                          </td>
-                          <td className="px-3 py-2 text-right text-gray-700 tabular-nums">
-                            {c.repeat_rate_pct}%
-                          </td>
-                          <td
-                            className={`px-3 py-2 text-right font-medium tabular-nums ${
-                              c.line_link_rate_pct >= 40
-                                ? 'text-green-700'
-                                : c.line_link_rate_pct >= 20
-                                ? 'text-yellow-700'
-                                : 'text-red-700'
-                            }`}
-                          >
-                            {c.line_link_rate_pct}%
-                          </td>
-                          <td className="px-3 py-2 text-right text-indigo-700 font-medium tabular-nums">
-                            {c.line_repeat_rate_pct ?? '—'}%
-                          </td>
-                          <td className="px-3 py-2 text-right text-gray-500 tabular-nums">
-                            {c.noline_repeat_rate_pct ?? '—'}%
-                          </td>
-                          <td className="px-3 py-2 hidden md:table-cell">
-                            {diff !== null && (
-                              <span
-                                className={
-                                  diff > 0
-                                    ? 'text-green-700 font-medium'
-                                    : diff < 0
-                                    ? 'text-red-700'
-                                    : 'text-gray-500'
-                                }
-                              >
-                                {diff > 0 ? '+' : ''}
-                                {diff.toFixed(1)}pt
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* LINE連携率の縦棒グラフ */}
-            <div className="bg-white border border-gray-200 rounded-lg p-4 sm:p-6">
-              <div className="font-bold text-gray-900 mb-1">月別 LINE連携率の推移</div>
-              <p className="text-xs text-gray-500 mb-4">
-                40%以上を緑、20%未満を赤で表示。新規200人以上&15%未満は異常値。
-              </p>
-              <div className="w-full">
-                <div className="flex items-end gap-1 w-full" style={{ height: '200px' }}>
-                  {cohort.map((c) => {
-                    const BAR_AREA_PX = 160
-                    const barHpx = Math.max(4, (Math.min(100, c.line_link_rate_pct) / 100) * BAR_AREA_PX)
-                    const color =
-                      c.line_link_rate_pct >= 40
-                        ? 'bg-green-500'
-                        : c.line_link_rate_pct >= 20
-                        ? 'bg-yellow-500'
-                        : 'bg-red-500'
-                    return (
-                      <div
-                        key={c.cohort_month}
-                        className="flex-1 flex flex-col items-center justify-end min-w-0"
-                        style={{ height: '200px' }}
-                        title={`${c.cohort_month}: ${c.line_link_rate_pct}% (${num(c.first_order_customers)}人)`}
-                      >
-                        <div className="text-[10px] text-gray-700 tabular-nums mb-1">
-                          {c.line_link_rate_pct}%
-                        </div>
-                        <div
-                          className={`w-full max-w-[32px] ${color} rounded-t`}
-                          style={{ height: `${barHpx}px` }}
-                        />
-                      </div>
-                    )
-                  })}
-                </div>
-                <div className="flex gap-1 w-full mt-2">
-                  {cohort.map((c) => (
-                    <div
-                      key={c.cohort_month}
-                      className="flex-1 text-[10px] text-gray-500 text-center min-w-0 truncate"
-                    >
-                      {c.cohort_month.slice(2)}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </>
-        )}
+    return()=>{cancelled=true}
+  },[from,to])
+  const rows=data?.rows??[]
+  const sums=rows.reduce((a,r)=>({customers:a.customers+r.observed_first_customers,m30:a.m30+r.matured_30,f30:a.f30+r.f2_30,m90:a.m90+r.matured_90,f90:a.f90+r.f2_90}),{customers:0,m30:0,f30:0,m90:0,f90:0})
+  return <div>
+    <Header title="コホート分析" />
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
+      <div><Link href="/shopify-bi" className="text-sm text-indigo-600 hover:underline">← 売上分析 TOP</Link><h1 className="text-xl sm:text-2xl font-bold text-ink mt-2">コホート分析</h1></div>
+      <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+        注文台帳の暫定集計です。初回は台帳で観測できた最初の対象注文を指します。過去全件の照合や欠損確認は未完了です。
+        現在のLINE連携は購入当時の連携・施策の因果効果を示しません。未確認・紐付け矛盾がある顧客を非連携確定とは扱いません。
       </div>
+      <div className="flex flex-wrap gap-3 items-end">
+        <label className="text-xs text-gray-500">開始月<input type="month" value={from} onChange={e=>setFrom(e.target.value)} className="block border border-gray-300 rounded px-2 py-1 text-sm"/></label>
+        <label className="text-xs text-gray-500">終了月<input type="month" value={to} onChange={e=>setTo(e.target.value)} className="block border border-gray-300 rounded px-2 py-1 text-sm"/></label>
+        {data&&<span className="text-sm text-gray-500">観測終了：{data.cutoffExclusiveJst} 00:00 JST（当日分を除く）</span>}
+      </div>
+      {error&&<div className="rounded-md bg-red-50 border border-red-200 p-3 text-sm text-red-700">{error}</div>}
+      {loading?<div className="text-gray-500 py-8">読み込み中…</div>:data&&<>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="bg-white border rounded-lg p-4"><p className="text-xs text-gray-500">台帳上の初回顧客</p><p className="text-2xl font-bold mt-1">{num(sums.customers)}人</p></div>
+          <div className="bg-white border rounded-lg p-4"><p className="text-xs text-gray-500">30日以内F2（観測満了者のみ）</p><p className="text-2xl font-bold mt-1">{rate(sums.f30,sums.m30)}</p><p className="text-xs text-gray-500">{num(sums.f30)} / {num(sums.m30)}人</p></div>
+          <div className="bg-white border rounded-lg p-4"><p className="text-xs text-gray-500">90日以内F2（観測満了者のみ）</p><p className="text-2xl font-bold mt-1">{rate(sums.f90,sums.m90)}</p><p className="text-xs text-gray-500">{num(sums.f90)} / {num(sums.m90)}人</p></div>
+        </div>
+        <div className="bg-white border border-gray-200 rounded-lg overflow-auto"><table className="min-w-full text-sm">
+          <thead className="bg-gray-50 text-gray-600"><tr>{['初回月','現在の連携判定','初回顧客','30日F2（到達/満了）','90日F2（到達/満了）','観測購入額/人'].map(h=><th key={h} className="text-left px-3 py-3 whitespace-nowrap">{h}</th>)}</tr></thead>
+          <tbody className="divide-y divide-gray-100">{rows.map(r=><tr key={r.month+r.identity_segment}>
+            <td className="px-3 py-3 whitespace-nowrap">{r.month}</td><td className="px-3 py-3 whitespace-nowrap">{segmentLabel[r.identity_segment]}</td><td className="px-3 py-3">{num(r.observed_first_customers)}</td>
+            <td className="px-3 py-3 whitespace-nowrap">{rate(r.f2_30,r.matured_30)} <span className="text-xs text-gray-500">({num(r.f2_30)}/{num(r.matured_30)})</span></td>
+            <td className="px-3 py-3 whitespace-nowrap">{rate(r.f2_90,r.matured_90)} <span className="text-xs text-gray-500">({num(r.f2_90)}/{num(r.matured_90)})</span></td>
+            <td className="px-3 py-3 whitespace-nowrap">{r.observed_order_total!=null&&r.observed_first_customers>0?'¥'+num(Math.round(r.observed_order_total/r.observed_first_customers)):'—'}</td>
+          </tr>)}</tbody>
+        </table>{rows.length===0&&<p className="p-4 text-gray-500">対象データなし</p>}</div>
+        <p className="text-xs text-gray-500">F2は初回注文から30日・90日以内の2回目購入です。購入額は観測終了までの対象注文合計で、会計上の利益・純売上・将来LTVとは異なります。Shopify顧客IDのない注文は顧客単位の集計対象外です。</p>
+      </>}
     </div>
-  )
+  </div>
 }
-

@@ -23,6 +23,9 @@ const crmWeekly = new Hono<Env>();
 import { JP_SHOP, addDays, period, validDate, jstDate, orderWhere, d1SalesSelect, fromD1, fetchOrderSnapshot, summarizeOrders, type ReportOrder, type ReportPeriod } from '../services/reporting-kpis.js';
 
 
+import { ledgerReconciliationQuery, reconcileOrders } from '../services/reporting-reconciliation.js';
+import { fetchOfficialSales } from '../services/official-sales.js';
+
 function parsePeriod(c: any): ReportPeriod | { error: string } {
   const p = period(c.req.query('start'), c.req.query('end'));
   if (!p) return { error: 'start, end は有効な YYYY-MM-DD で、開始日が終了日以前である必要があります' };
@@ -32,10 +35,12 @@ function parsePeriod(c: any): ReportPeriod | { error: string } {
 /** One snapshot for summary and daily; never combine different sources into one total. */
 async function getSalesSnapshot(env: Env['Bindings'], p: ReportPeriod) {
   const where = orderWhere(p.start, p.endExclusive, '', env.SHOPIFY_SHOP_DOMAIN ?? JP_SHOP);
-  const [summaryResult, dailyResult] = await env.DB.batch([
+  const auditQuery=ledgerReconciliationQuery(p.start,p.endExclusive,env.SHOPIFY_SHOP_DOMAIN??JP_SHOP);
+  const [summaryResult, dailyResult, auditResult] = await env.DB.batch([
     env.DB.prepare(`SELECT ${d1SalesSelect()} FROM shopify_orders WHERE ${where.sql}`).bind(...where.binds),
     env.DB.prepare(`SELECT DATE(processed_at,'+9 hours') AS date, ${d1SalesSelect()}
       FROM shopify_orders WHERE ${where.sql} GROUP BY DATE(processed_at,'+9 hours') ORDER BY date`).bind(...where.binds),
+    env.DB.prepare(auditQuery.sql).bind(...auditQuery.binds),
   ]);
   const d1Summary = fromD1(summaryResult.results[0]);
   const d1Daily = dailyResult.results.map((row: any) => ({date: String(row.date), ...fromD1(row)}));
@@ -55,15 +60,26 @@ async function getSalesSnapshot(env: Env['Bindings'], p: ReportPeriod) {
     const group = byDate.get(day) ?? []; group.push(o); byDate.set(day,group);
   }
   const rows = [...byDate.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([date,os])=>({date,...summarizeOrders(os)}));
+  const recordAudit=auditResult.success ? reconcileOrders(auditResult.results as any[],live.observedOrders) : {status:'incomplete' as const,reason:'ledger_unavailable'};
   // Aggregate reconciliation is visible; equality is not proof of per-order equality.
   const reconciliation = {
     d1OrderCount:d1Summary.orderCount, d1OrderTotal:d1Summary.grossSales,
     orderCountDifference:d1Summary.orderCount-sales.orderCount,
     orderTotalDifference:d1Summary.grossSales-sales.grossSales,
     aggregateMatched:d1Summary.orderCount===sales.orderCount && d1Summary.grossSales===sales.grossSales,
+    recordAudit,
   };
   return {summary:{...sales,period:periodInfo,salesSource:'shopify_live' as const,sourceStatus:'complete',reconciliation},rows,salesSource:'shopify_live' as const};
 }
+
+// Separate ShopifyQL report (accounting/report time semantics), never
+// substitute the current active-order snapshot on failure.
+crmWeekly.get('/api/crm-weekly/official-sales', async c=>{
+  const p=parsePeriod(c);if('error' in p)return c.json({success:false,error:p.error},400);
+  const token=await getShopifyAdminToken(c.env).catch(()=>null);
+  const data=await fetchOfficialSales({domain:c.env.SHOPIFY_SHOP_DOMAIN,token,start:p.start,end:p.end});
+  return c.json({success:true,data});
+});
 
 crmWeekly.get('/api/crm-weekly/snapshot', async c => {
   const p=parsePeriod(c); if('error' in p) return c.json({success:false,error:p.error},400);
@@ -479,4 +495,5 @@ crmWeekly.post('/api/crm-weekly/migrate-manual-broadcasts', async (c) => {
 });
 
 export { crmWeekly };
+
 

@@ -9,8 +9,9 @@ const shopifyOrders = new Hono<Env>();
 shopifyOrders.use('/api/shopify/orders/*', authMiddleware);
 const BACKFILL_LIMIT = 20, SHOPIFY_API_VERSION = '2024-10';
 
-import { JP_SHOP, addDays, validDate, jstDate, orderWhere, fetchOrderSnapshot, summarizeOrders, ratio, ORDER_METRIC } from '../services/reporting-kpis.js';
+import { JP_SHOP, addDays, validDate, jstDate, orderWhere, fetchOrderSnapshot, summarizeOrders, ratio, ORDER_METRIC, period } from '../services/reporting-kpis.js';
 import { reportingIdentityCtes, kpiBarSql } from '../services/reporting-identity.js';
+import { ledgerReconciliationQuery, reconcileOrders } from '../services/reporting-reconciliation.js';
 
 function reportRange(from: string | undefined, to: string | undefined, shopDomain: string) {
   if ((from && !validDate(from)) || (to && !validDate(to)) || (from && to && from > to)) return null;
@@ -133,6 +134,25 @@ shopifyOrders.get('/api/shopify/orders/products-stats', async (c) => {
 });
 
 // Owner/admin only. Aggregates only. No raw IDs, email, names, updates or merges.
+// Explicit bounded, owner/admin-only, read-only audit. Never return raw IDs.
+shopifyOrders.get('/api/shopify/orders/reconciliation', async c=>{
+  if(!isGlobalAdmin(c)) return c.json({success:false,error:'Forbidden'},403);
+  const p=period(c.req.query('from'),c.req.query('to'));
+  if(!p||p.endExclusive>addDays(p.start,31)) return c.json({success:false,error:'照合期間は有効な日付で31日以内を指定してください'},400);
+  const domain=c.env.SHOPIFY_SHOP_DOMAIN;
+  if(!domain||domain.toLowerCase()!==JP_SHOP) return c.json({success:false,error:'対象ショップを確認できません'},503);
+  try {
+    const token=await getShopifyAdminToken(c.env);
+    const q=ledgerReconciliationQuery(p.start,p.endExclusive,domain);
+    const [ledger,live]=await Promise.all([
+      c.env.DB.prepare(q.sql).bind(...q.binds).all<any>(),
+      fetchOrderSnapshot({domain,token:token??'',from:p.start,endExclusive:p.endExclusive}),
+    ]);
+    if(!ledger.success||live.status!=='complete') return c.json({success:true,data:{period:p,status:'incomplete',reason:!ledger.success?'ledger_unavailable':live.status==='complete'?'ledger_unavailable':live.reason}});
+    return c.json({success:true,data:{period:p,...reconcileOrders(ledger.results,live.observedOrders)}});
+  } catch {return c.json({success:false,error:'個票照合を完了できません'},503);}
+});
+
 shopifyOrders.get('/api/shopify/orders/data-quality', async c=>{
   if(!isGlobalAdmin(c)) return c.json({success:false,error:'Forbidden'},403);
   const w=reportRange(c.req.query('from'),c.req.query('to'),c.env.SHOPIFY_SHOP_DOMAIN??JP_SHOP);
@@ -225,4 +245,5 @@ shopifyOrders.get('/api/shopify/orders/customer-summary/:friendId', async (c) =>
 });
 
 export { shopifyOrders };
+
 

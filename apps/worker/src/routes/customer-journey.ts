@@ -12,6 +12,8 @@
 import { Hono } from 'hono';
 import { authMiddleware } from '../middleware/auth.js';
 import { recomputeCustomerJourney } from '../services/customer-journey.js';
+import { JP_SHOP, orderWhere, jstDate, validDate } from '../services/reporting-kpis.js';
+import { matureCohortSql, COHORT_DEFINITION } from '../services/reporting-cohort.js';
 import type { Env } from '../index.js';
 
 const customerJourney = new Hono<Env>();
@@ -222,6 +224,25 @@ customerJourney.get('/api/customer-journey/line-overview', async (c) => {
 
 
 // ─── コホート別 2回目購入率（月別マトリクス）
+// Read-only, fixed-observation-window cohort. The old materialized journey
+// and the recompute POST remain isolated from this reporting view.
+customerJourney.get('/api/customer-journey/mature-cohort', async c=>{
+  const from=c.req.query('from'),to=c.req.query('to');
+  if(!from||!to||!/^\d{4}-\d{2}$/.test(from)||!/^\d{4}-\d{2}$/.test(to)||
+    !validDate(from+'-01')||!validDate(to+'-01')||from>to) return c.json({success:false,error:'年月の範囲が無効です'},400);
+  const months=(Number(to.slice(0,4))-Number(from.slice(0,4)))*12+Number(to.slice(5))-Number(from.slice(5))+1;
+  if(months>36)return c.json({success:false,error:'集計対象は36か月以内にしてください'},400);
+  const domain=c.env.SHOPIFY_SHOP_DOMAIN??JP_SHOP;
+  if(domain.toLowerCase()!==JP_SHOP)return c.json({success:false,error:'対象ショップを確認できません'},503);
+  // Use complete JST dates only. Older order history may be missing; "first"
+  // means first observed eligible order, not necessarily first-ever purchase.
+  const cutoff=jstDate(new Date());
+  const w=orderWhere(undefined,cutoff,'o',domain);
+  const results=await c.env.DB.prepare(matureCohortSql(w.sql)).bind(...w.binds,cutoff+'T00:00:00+09:00',from,to).all();
+  if(!results.success)return c.json({success:false,error:'集計できません'},503);
+  return c.json({success:true,data:{rows:results.results,cutoffExclusiveJst:cutoff,metricDefinition:COHORT_DEFINITION,source:'d1_provisional',historicalCompleteness:'unverified'}});
+});
+
 customerJourney.get('/api/customer-journey/cohort', async (c) => {
   const from = c.req.query('from');
   const to = c.req.query('to');
@@ -487,3 +508,4 @@ customerJourney.get('/api/customer-journey/overview-now', async (c) => {
 });
 
 export { customerJourney };
+

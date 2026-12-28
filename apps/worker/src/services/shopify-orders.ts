@@ -28,6 +28,7 @@ export interface ShopifyOrderPayload {
   financial_status?: string | null;
   fulfillment_status?: string | null;
   cancelled_at?: string | null;
+  test?: boolean;
   source_name?: string | null;
   landing_site?: string | null;
   referring_site?: string | null;
@@ -168,8 +169,8 @@ export async function persistShopifyOrder(
          source_name, landing_site, referring_site, tags,
          customer_orders_count,
          processed_at, created_at_shopify, updated_at_shopify, ingested_via,
-         customer_name
-       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         customer_name, raw_payload
+       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(shopify_order_id) DO UPDATE SET
          shopify_order_number  = excluded.shopify_order_number,
          customer_id           = COALESCE(shopify_orders.customer_id, excluded.customer_id),
@@ -184,16 +185,20 @@ export async function persistShopifyOrder(
          total_discounts       = excluded.total_discounts,
          total_shipping        = excluded.total_shipping,
          currency              = excluded.currency,
-         financial_status      = excluded.financial_status,
+         financial_status      = CASE
+           WHEN lower(COALESCE(shopify_orders.financial_status,'')) IN ('refunded','voided')
+             AND COALESCE(shopify_orders.cancelled_at,'')<>'' THEN shopify_orders.financial_status
+           ELSE excluded.financial_status END,
          fulfillment_status    = excluded.fulfillment_status,
-         cancelled_at          = excluded.cancelled_at,
+         cancelled_at          = COALESCE(NULLIF(shopify_orders.cancelled_at,''), excluded.cancelled_at),
          source_name           = excluded.source_name,
          landing_site          = excluded.landing_site,
          referring_site        = excluded.referring_site,
          tags                  = excluded.tags,
          customer_orders_count = excluded.customer_orders_count,
          processed_at          = excluded.processed_at,
-         updated_at_shopify    = excluded.updated_at_shopify`,
+         updated_at_shopify    = excluded.updated_at_shopify,
+         raw_payload           = COALESCE(shopify_orders.raw_payload,excluded.raw_payload)`,
     )
     .bind(
       shopifyOrderId,
@@ -223,6 +228,8 @@ export async function persistShopifyOrder(
       order.updated_at ?? null,
       ingestedVia,
       effectiveName,
+      // Store only the known test flag; no raw personal/order payload is added.
+      typeof order.test === 'boolean' ? JSON.stringify({test:order.test}) : null,
     )
     .run();
 
@@ -364,3 +371,4 @@ export async function updateBackfillProgress(
     )
     .run();
 }
+
