@@ -18,6 +18,7 @@ import { persistShopifyOrder, type ShopifyOrderPayload } from '../services/shopi
 import { refundUnusedPointCode, findPendingCodeByFriendId, markPointCodeUsedByFriendId } from '../services/loyalty-code-refund.js';
 import { getShopifyAdminToken } from '../utils/shopify-token.js';
 import { reverseCancelledOrderPoints } from '../services/loyalty-cancellation.js';
+import { markReportingCancellation } from '../services/reporting-order-cancellation.js';
 import { verifyShopifyHmac } from '../ferment/routes/phase2.js';
 import type { Env } from '../index.js';
 
@@ -477,7 +478,7 @@ shopifyWebhooks.post('/api/shopify/webhooks/orders-cancelled', async (c) => {
     return c.json({ success: false, error: 'Invalid HMAC signature' }, 401);
   }
 
-  let order: { id: number | string };
+  let order: { id: number | string; cancelled_at?: string | null; financial_status?: string | null };
   try {
     order = JSON.parse(rawBody);
   } catch {
@@ -489,6 +490,13 @@ shopifyWebhooks.post('/api/shopify/webhooks/orders-cancelled', async (c) => {
   if (result.status === 'requires_review') {
     console.warn('[shopify-webhooks] cancellation points await review', orderId);
   }
+  // The existing signed point-cancellation path is unchanged. Reporting
+  // failure is deliberately separate: never retry or replay point operations
+  // just to repair analytics. The per-order audit detects gaps for review.
+  try {
+    const status=await markReportingCancellation(c.env.DB,order,c.req.header('X-Shopify-Shop-Domain'),c.env.SHOPIFY_SHOP_DOMAIN);
+    if(status!=='updated') console.warn('[shopify-webhooks] order cancellation reporting:', status);
+  } catch { console.warn('[shopify-webhooks] order cancellation reporting: update_failed'); }
   return c.json({ success: true, data: result });
 });
 
@@ -526,3 +534,4 @@ shopifyWebhooks.post('/api/shopify/webhooks/orders-fulfilled', async (c) => {
 });
 
 export { shopifyWebhooks };
+

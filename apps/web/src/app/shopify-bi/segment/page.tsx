@@ -35,6 +35,7 @@ const RANK_COLOR: Record<string, string> = {
 export default function SegmentPage() {
   const [segments, setSegments] = useState<SegmentRow[]>([])
   const [loading, setLoading] = useState(true)
+  const [showProvisional, setShowProvisional] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -75,8 +76,9 @@ export default function SegmentPage() {
             ← 売上分析 TOP
           </Link>
           <h1 className="text-xl sm:text-2xl font-bold text-ink mt-1">🎯 ロイヤルティランク分析</h1>
+          <p className="text-xs text-amber-800">旧集計の参考値です。過去注文の欠損・状態差により、LTV・リピート率・昇格速度を経営判断に使用しないでください。</p>
           <p className="text-sm text-gray-500">
-            ランク別 LTV / リピート率 / 昇格速度。「レギュラー → シルバー」の壁が真のKPI。
+            ランク別 LTV / リピート率 / 昇格速度の検証用分析。
           </p>
         </div>
 
@@ -86,8 +88,11 @@ export default function SegmentPage() {
           </div>
         )}
 
+        {!loading && <label className="flex items-center gap-2 text-sm rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-900"><input type="checkbox" checked={showProvisional} onChange={e=>setShowProvisional(e.target.checked)}/> 旧集計を検証用に表示（経営判断不可）</label>}
         {loading ? (
           <div className="text-center text-gray-400 py-12">読み込み中…</div>
+        ) : !showProvisional ? (
+          <p className="text-sm text-gray-600">履歴の完全性が未確認のため、KPIは非表示です。</p>
         ) : (
           <>
             {/* レギュラー警告 */}
@@ -215,3 +220,5 @@ export default function SegmentPage() {
     </div>
   )
 }
+
+

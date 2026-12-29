@@ -145,21 +145,21 @@ export default function EmailAudiencePage() {
               </div>
               <div className="rounded-lg border border-gray-200 bg-white p-4">
                 <div className="text-xs text-gray-500">うちメールで届く</div>
-                <div className="mt-1 text-2xl font-semibold text-green-700">{data.blockedMailable.toLocaleString('ja-JP')}人</div>
+                <div className="mt-1 text-2xl font-semibold text-green-700">{data.syncCompleted ? data.blockedMailable.toLocaleString('ja-JP') + '人（参考）' : '未確認'}</div>
                 <div className="mt-1 text-[11px] text-gray-500">
-                  ブロック層の{pct(data.blockedMailable, data.lineBlocked) ?? 0}%（同意済みのみ）
+                  {data.syncCompleted ? 'ブロック層の' + (pct(data.blockedMailable, data.lineBlocked) ?? 0) + '%（台帳上の参考値）' : '同意台帳の全件同期が未完了'}
                 </div>
               </div>
               <div className="rounded-lg border border-gray-200 bg-white p-4">
                 <div className="text-xs text-gray-500">メールはあるが同意なし</div>
                 <div className="mt-1 text-2xl font-semibold text-gray-900">
-                  {data.blockedHasEmailNoConsent.toLocaleString('ja-JP')}人
+                  {data.syncCompleted ? data.blockedHasEmailNoConsent.toLocaleString('ja-JP') + '人（参考）' : '未確認'}
                 </div>
-                <div className="mt-1 text-[11px] text-gray-500">再同意の案内を出す余地</div>
+                <div className="mt-1 text-[11px] text-gray-500">未同意者への送信許可を示す数字ではありません</div>
               </div>
               <div className="rounded-lg border border-gray-200 bg-white p-4">
                 <div className="text-xs text-gray-500">フォロー中でメールも可</div>
-                <div className="mt-1 text-2xl font-semibold text-gray-900">{data.followerMailable.toLocaleString('ja-JP')}人</div>
+                <div className="mt-1 text-2xl font-semibold text-gray-900">{data.syncCompleted ? data.followerMailable.toLocaleString('ja-JP') + '人（参考）' : '未確認'}</div>
                 <div className="mt-1 text-[11px] text-gray-500">クロスチャネル（重複排除の対象）</div>
               </div>
             </div>
@@ -172,7 +172,7 @@ export default function EmailAudiencePage() {
                 </span>
               </div>
               <p className="mt-2 text-xs leading-5 text-gray-600">
-                同意済みアドレス {data.subscribedTotal.toLocaleString('ja-JP')}人 / 台帳 {data.contactsTotal.toLocaleString('ja-JP')}人。
+                同意済みアドレス（同期台帳上の参考値）: {data.syncCompleted ? data.subscribedTotal.toLocaleString('ja-JP') + '人' : '未確認'} / 取得済み台帳 {data.contactsTotal.toLocaleString('ja-JP')}人。配信可能数は別途最新の同意確認が必要です。
                 同期は1回あたり最大5,000件（20ページ）進みます。全件終わるまで数日かかります。
               </p>
               <p className="mt-2 text-[11px] leading-5 text-gray-500">
@@ -268,3 +268,4 @@ export default function EmailAudiencePage() {
     </div>
   )
 }
+
